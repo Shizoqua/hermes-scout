@@ -39,7 +39,8 @@ documents, `lines` counts lines of the extracted text, so cite the page, slide o
 | `query` | What to look for, in natural language. Required. |
 | `path` | Folder to search; relative paths resolve against the agent's working directory. |
 | `top_k` | Passages to return, 1 to 20. |
-| `glob` | Only search matching files, such as `*.md`, `docs/` or `src/**/*.py`; separate several with commas. |
+| `glob` | Only return results from matching files, such as `*.md`, `docs/` or `src/**/*.py`; separate several with commas. It filters results only. |
+| `scope` | Only index matching files; other files are never read or sent to the embeddings server, and narrowing it removes their passages. Defaults to the `scope` setting. See [scope and glob](configuration.md#what-is-indexed-scope-and-glob). |
 | `ranking` | `hybrid`: meaning for questions, exact words first for code names like `ERR_4291`; `semantic`: meaning only; `keyword`: exact words only. Defaults to the `ranking` setting. |
 
 ## Find related files
@@ -53,7 +54,7 @@ documents, `lines` counts lines of the extracted text, so cite the page, slide o
 | `file` | A file in the folder to find related files for. Give this or `text`. |
 | `lines` | Only use part of the file, e.g. `10-40`. |
 | `text` | A passage to find related files for, instead of a file. |
-| `path`, `glob`, `top_k` | As for `scout_search`. |
+| `path`, `glob`, `scope`, `top_k` | As for `scout_search`. |
 
 Each related file appears once, with its best-matching passage; the source file is never returned.
 

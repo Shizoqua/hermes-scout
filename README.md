@@ -410,7 +410,7 @@ Any server that implements the OpenAI `POST /embeddings` API works. Set `base_ur
 
 In Hermes, edit them in the Desktop app (**Settings → Plugins → hermes-scout**) or with
 `hermes plugins config hermes-scout`. The command line takes the same settings as flags
-(`--base-url`, `--model`, `--model-revision`, `--chunk-chars`, `--max-files`, `--max-file-kb`, `--no-gitignore`, `--no-documents`, `-k`).
+(`--base-url`, `--model`, `--model-revision`, `--chunk-chars`, `--scope`, `--max-files`, `--max-file-kb`, `--no-gitignore`, `--no-documents`, `-k`).
 
 | Setting | Default | Meaning |
 |---|---|---|
@@ -420,6 +420,7 @@ In Hermes, edit them in the Desktop app (**Settings → Plugins → hermes-scout
 | `api_key` | not set | Only for hosted endpoints; stored by Hermes as `SCOUT_API_KEY` |
 | `top_k` | `5` | Passages returned per search (the model may ask for 1 to 20) |
 | `chunk_chars` | `1200` | Chunk size in characters; a new value rebuilds the folder's index |
+| `scope` | not set | Only index files matching these comma-separated patterns (e.g. `*.md,docs/`); other files are never read or sent to the embeddings server |
 | `max_files` | `2000` | Files indexed per folder |
 | `max_file_kb` | `1000` | Larger files are skipped |
 | `respect_gitignore` | `true` | Skip files and folders that `.gitignore` files in the searched folder ignore |

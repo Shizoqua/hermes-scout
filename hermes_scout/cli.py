@@ -53,6 +53,13 @@ def _parser() -> argparse.ArgumentParser:
     common.add_argument("--chunk-chars", type=int, default=1200, help="chunk size in characters (default: 1200)")
     common.add_argument("--max-files", type=int, default=2000, help="files indexed per folder (default: 2000)")
     common.add_argument("--max-file-kb", type=int, default=1000, help="skip larger files (default: 1000)")
+    common.add_argument(
+        "--scope",
+        action="append",
+        default=[],
+        help="only index matching files, e.g. '*.md' or 'docs/' (repeatable); other files are never opened, "
+        "stored or sent to the embeddings server, and narrowing it removes their passages from the index",
+    )
     common.add_argument("--no-gitignore", action="store_true", help="also index files that .gitignore files ignore")
     common.add_argument(
         "--no-documents", action="store_true", help="skip documents (PDF, Word, Excel, PowerPoint, OpenDocument)"
@@ -73,7 +80,8 @@ def _parser() -> argparse.ArgumentParser:
         "--glob",
         action="append",
         default=[],
-        help="only search matching files, e.g. '*.md', 'docs/' or 'src/**/*.py' (repeatable)",
+        help="only show results from matching files, e.g. '*.md', 'docs/' or 'src/**/*.py' (repeatable); "
+        "unlike --scope it does not limit what is indexed",
     )
     search.add_argument(
         "--ranking",
@@ -89,7 +97,9 @@ def _parser() -> argparse.ArgumentParser:
     similar.add_argument("--lines", help="only use this part of the file, e.g. 10-40")
     similar.add_argument("--in", dest="path", default=".", help="folder to look in (default: current folder)")
     similar.add_argument("-k", "--top-k", type=int, default=5, help="related files to show (default: 5)")
-    similar.add_argument("-g", "--glob", action="append", default=[], help="only consider matching files (repeatable)")
+    similar.add_argument(
+        "-g", "--glob", action="append", default=[], help="only show results from matching files (repeatable)"
+    )
     similar.add_argument("--json", action="store_true", help="print the result as JSON")
 
     index = sub.add_parser("index", parents=[common], help="build or refresh the index for a folder")
@@ -163,7 +173,7 @@ def _similar(
     """Results for ``similar``, or an error message (str) when the input is unusable."""
     if bool(args.file) == bool(args.text):
         return "give either a FILE or --text, not both"
-    path_filter = patterns.PathFilter(args.glob)
+    path_filter = patterns.all_of(patterns.PathFilter(args.scope), patterns.PathFilter(args.glob))
     top_k = max(1, args.top_k)
     if args.text:
         return engine.similar(conn, root, index_id, embed([args.text])[0], top_k, path_filter)
@@ -208,6 +218,7 @@ def main(argv: list[str] | None = None) -> int:
             max_file_bytes=max(1, args.max_file_kb) * 1024,
             respect_gitignore=not args.no_gitignore,
             read_documents=not args.no_documents,
+            scope=patterns.PathFilter(args.scope),
         )
     )
     identity = _identity(args)
@@ -247,7 +258,7 @@ def main(argv: list[str] | None = None) -> int:
                 identity.id,
                 vector,
                 max(1, args.top_k),
-                patterns.PathFilter(args.glob),
+                patterns.all_of(patterns.PathFilter(args.scope), patterns.PathFilter(args.glob)),
                 query=args.query,
                 ranking=ranking,
             )
@@ -268,6 +279,7 @@ def main(argv: list[str] | None = None) -> int:
             "root": str(root),
             "model": args.model,
             "index_id": identity.id,
+            **({"scope": args.scope} if args.scope else {}),
             "results": results,
             "index": stats,
         }
@@ -287,6 +299,8 @@ def _index_summary(stats: dict[str, Any]) -> str:
         line += f" Rebuilt: {stats['rebuild_reason']}."
     if stats.get("legacy_removed_files"):
         line += f" Removed {stats['legacy_removed_files']} files indexed by a version before 0.6.0."
+    if not stats.get("digest_checked"):
+        line += " Model digest not checked (the server reported none); the index was kept."
     return line
 
 

@@ -226,53 +226,6 @@ def test_scope_keeps_out_of_scope_files_from_the_embedding_server(server, notes,
 # --- 0.6.0 task A ---------------------------------------------------------------------------------
 
 
-@pytest.fixture
-def loopback():
-    """An Ollama-like server on 127.0.0.1: POST /v1/embeddings and GET /api/tags. Every request is
-    logged as (method, path, texts) so a test can prove what reached it, or that nothing did."""
-    state = {"requests": [], "digest": "sha256:" + "a" * 64, "model": "nomic-embed-text:latest"}
-
-    class Handler(BaseHTTPRequestHandler):
-        def _send(self, payload):
-            raw = json.dumps(payload).encode()
-            self.send_response(200)
-            self.send_header("Content-Length", str(len(raw)))
-            self.end_headers()
-            self.wfile.write(raw)
-
-        def do_GET(self):
-            state["requests"].append(("GET", self.path, []))
-            if self.path != "/api/tags":
-                self.send_error(404)
-                return
-            self._send({"models": [{"name": state["model"], "model": state["model"], "digest": state["digest"]}]})
-
-        def do_POST(self):
-            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-            state["requests"].append(("POST", self.path, list(body["input"])))
-            self._send({"data": [{"index": i, "embedding": v} for i, v in enumerate(toy_embed(body["input"]))]})
-
-        def log_message(self, *args):
-            pass
-
-    httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
-    thread.start()
-
-    def stop():
-        httpd.shutdown()
-        httpd.server_close()
-        thread.join(timeout=5)
-        state["stopped"] = True
-
-    state["url"] = f"http://127.0.0.1:{httpd.server_port}/v1"
-    state["stop"] = stop
-    state["sent"] = lambda: [t for method, _, texts in state["requests"] if method == "POST" for t in texts]
-    yield state
-    if not state.get("stopped"):
-        stop()
-
-
 def _cli(capsys, loopback, db, *argv):
     code, out, err = _run(capsys, *argv, "--base-url", loopback["url"], "--index", str(db))
     return code, out, err
@@ -328,3 +281,53 @@ def test_doctor_lists_partitions_the_current_settings_do_not_use(loopback, notes
     _cli(capsys, loopback, db, "index", str(notes))
     code, out, _ = _cli(capsys, loopback, db, "doctor")
     assert code == 0 and "1 partition(s) not used by the current settings" in out and "chunk 3000" in out
+
+
+# --- 0.6.0 task B and folded items ------------------------------------------------------------
+
+
+def test_scope_files_are_never_opened_and_warm_keyword_results_respect_it(
+    loopback, notes, tmp_path, capsys, monkeypatch
+):
+    from hermes_scout import engine
+
+    (notes / "secret.py").write_text("API_TOKEN = 'do-not-send-this'", encoding="utf-8")
+    db = tmp_path / "i.db"
+    assert _cli(capsys, loopback, db, "index", str(notes))[0] == 0  # whole folder, secret.py included
+    opened = []
+    for name in ("_is_text", "read_file"):
+        original = getattr(engine, name)
+        monkeypatch.setattr(engine, name, lambda path, _o=original: opened.append(path.name) or _o(path))
+    before = len(loopback["requests"])
+    code, out, _ = _cli(
+        capsys, loopback, db, "search", "API_TOKEN", str(notes), "--ranking", "keyword", "--scope", "*.md", "--json"
+    )
+    payload = json.loads(out)
+    assert code == 0 and all(r["path"] != "secret.py" for r in payload["results"])
+    assert len(loopback["requests"]) == before and "secret.py" not in opened
+    _cli(capsys, loopback, db, "index", str(notes), "--scope", "*.md")  # narrowing removes its chunks
+    import sqlite3
+
+    check = sqlite3.connect(db)
+    rows = check.execute("SELECT path FROM chunks").fetchall()
+    check.close()
+    assert rows and ("secret.py",) not in rows and "secret.py" not in opened
+
+
+def test_index_and_doctor_say_when_the_digest_was_not_checked(server, notes, tmp_path, capsys):
+    db = str(tmp_path / "i.db")  # this server has no /api/tags
+    code, out, _ = _run(capsys, "index", str(notes), "--base-url", server["url"], "--index", db)
+    assert code == 0 and "digest not checked" in out
+    code, out, _ = _run(capsys, "doctor", "--base-url", server["url"], "--index", db)
+    assert code == 0 and "digest not checked" in out
+
+
+def test_credentials_in_the_server_address_never_reach_output_or_the_index(loopback, notes, tmp_path, capsys):
+    secret_url = loopback["url"].replace("http://", "http://user:s3cret@")
+    db = tmp_path / "i.db"
+    outputs = []
+    for argv in (["index", str(notes)], ["doctor"], ["search", "pasta", str(notes), "--json"]):
+        code, out, err = _run(capsys, *argv, "--base-url", secret_url, "--index", str(db))
+        outputs.append(out + err)
+    assert all("s3cret" not in text for text in outputs)
+    assert b"s3cret" not in db.read_bytes()

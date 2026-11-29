@@ -345,3 +345,77 @@ def test_model_revision_setting_picks_a_separate_partition(plugin, digests):
 
 def test_scout_doctor_shows_the_model_digest(plugin, digests):
     assert "digest sha256:aaaaaaaaaaaa" in _scout(plugin, "doctor")
+
+
+# --- 0.6.0 task B and folded items ------------------------------------------------------------
+
+from hermes_scout import embeddings as _embeddings  # noqa: E402
+
+REAL_EMBED_TEXTS = _embeddings.embed_texts  # saved at import, before any fixture stubs it
+
+
+def _secret_folder(plugin):
+    (plugin.work / "plan.md").write_text("the backup plan runs nightly", encoding="utf-8")
+    (plugin.work / "secret.py").write_text("API_TOKEN = 'do-not-send-this'", encoding="utf-8")
+
+
+def _sent(plugin):
+    return [text for texts, _ in plugin.calls for text in texts]
+
+
+def test_scope_setting_keeps_files_from_the_embedding_server(plugin, digests):
+    _secret_folder(plugin)
+    out = _call(plugin, {"query": "backup"}, settings={"scope": "*.md"})
+    assert [r["path"] for r in out["results"]] == ["plan.md"]
+    assert _sent(plugin) and all("do-not-send-this" not in t for t in _sent(plugin))
+
+
+def test_scope_argument_overrides_the_setting_and_narrowing_removes_chunks(plugin, digests):
+    _secret_folder(plugin)
+    wide = _call(plugin, {"query": "token"}, settings={"scope": "*.md,*.py"})
+    assert {r["path"] for r in wide["results"]} == {"plan.md", "secret.py"}
+    narrow = _call(plugin, {"query": "token", "scope": "*.md"}, settings={"scope": "*.md,*.py"})
+    assert narrow["index"]["removed_files"] == 1 and {r["path"] for r in narrow["results"]} == {"plan.md"}
+    assert narrow["scope"] == ["*.md"]
+
+
+def test_cli_and_plugin_build_the_same_index_for_the_same_settings(plugin, loopback, tmp_path, capsys):
+    import sqlite3
+
+    from hermes_scout import cli
+
+    _secret_folder(plugin)
+    settings = {"base_url": loopback["url"], "scope": "*.md"}
+    plugin_id = _call(plugin, {"query": "backup"}, settings=settings)["index_id"]
+    cli_db = tmp_path / "cli.db"
+    argv = ["index", str(plugin.work), "--base-url", loopback["url"], "--scope", "*.md", "--index", str(cli_db)]
+    assert cli.main(argv) == 0
+    capsys.readouterr()
+
+    def rows(db):
+        query = "SELECT model, path, start_line, end_line, text, vec FROM chunks ORDER BY path, start_line"
+        check = sqlite3.connect(db)
+        try:
+            return check.execute(query).fetchall()
+        finally:
+            check.close()
+
+    cli_rows, plugin_rows = rows(cli_db), rows(tmp_path / "data" / "index.db")
+    assert cli_rows == plugin_rows and cli_rows and {r[0] for r in cli_rows} == {plugin_id}
+
+
+def test_plugin_says_when_the_digest_was_not_checked(plugin, digests):
+    digests["digest"] = None
+    (plugin.work / "a.md").write_text("alpha", encoding="utf-8")
+    assert "digest not checked" in _scout(plugin, "index")
+    assert "digest not checked" in _scout(plugin, "doctor")
+
+
+def test_plugin_never_logs_or_returns_credentials_from_the_address(plugin, monkeypatch, caplog):
+    (plugin.work / "a.md").write_text("alpha", encoding="utf-8")
+    monkeypatch.setattr(plugin.embeddings, "embed_texts", REAL_EMBED_TEXTS)  # the real HTTP client
+    caplog.set_level("DEBUG")
+    out = _call(plugin, {"query": "alpha"}, settings={"base_url": "http://user:s3cret@127.0.0.1:9/v1"})
+    report = _scout(plugin, "doctor")
+    assert "error" in out and "cannot reach" in out["error"]
+    assert "s3cret" not in json.dumps(out) and "s3cret" not in report and "s3cret" not in caplog.text

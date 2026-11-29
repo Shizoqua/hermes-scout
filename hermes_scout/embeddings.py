@@ -25,6 +25,13 @@ def _origin(url: str) -> tuple[str, str]:
     return parts.scheme.lower(), parts.netloc.lower()
 
 
+def display_url(url: str) -> str:
+    """``url`` safe to show or log: any ``user:password@``, query and fragment removed."""
+    parts = urllib.parse.urlsplit(url)
+    host = parts.netloc.rpartition("@")[2]
+    return urllib.parse.urlunsplit((parts.scheme, host, parts.path, "", ""))
+
+
 class _SameOriginCredentials(urllib.request.HTTPRedirectHandler):
     """Follow redirects, but never carry the Authorization header to another origin."""
 
@@ -76,6 +83,7 @@ def embed_texts(
     """
     if not texts:
         return []
+    shown = display_url(base_url)
     url = base_url.rstrip("/") + "/embeddings"
     headers = {"Content-Type": "application/json", "Accept": "application/json", "User-Agent": USER_AGENT}
     if api_key:
@@ -88,18 +96,16 @@ def embed_texts(
             payload = json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as err:
         hint = " Check the model name (for Ollama: `ollama pull " + model + "`)." if err.code in (400, 404) else ""
-        raise EmbeddingError(
-            f"embeddings server at {base_url} answered HTTP {err.code}: {_detail(err)}.{hint}"
-        ) from err
+        raise EmbeddingError(f"embeddings server at {shown} answered HTTP {err.code}: {_detail(err)}.{hint}") from err
     except urllib.error.URLError as err:
         raise EmbeddingError(
-            f"cannot reach the embeddings server at {base_url} ({err.reason}). Start it (for Ollama: "
+            f"cannot reach the embeddings server at {shown} ({err.reason}). Start it (for Ollama: "
             f"`ollama serve`, then `ollama pull {model}`) or point base_url (the plugin setting, or --base-url "
             "on the command line) at another OpenAI-compatible embeddings endpoint."
         ) from err
     except (TimeoutError, ValueError) as err:
-        raise EmbeddingError(f"embeddings server at {base_url} gave no usable answer: {err}") from err
-    return _parse(payload, len(texts), base_url)
+        raise EmbeddingError(f"embeddings server at {shown} gave no usable answer: {err}") from err
+    return _parse(payload, len(texts), shown)
 
 
 def _parse(payload: Any, expected: int, base_url: str) -> list[list[float]]:

@@ -10,6 +10,7 @@
 | `api_key` | not set | Only for hosted endpoints; stored by Hermes as `SCOUT_API_KEY` |
 | `top_k` | `5` | Passages returned per search |
 | `chunk_chars` | `1200` | Chunk size in characters; a new value rebuilds the folder's index |
+| `scope` | not set | Only index files matching these comma-separated patterns (e.g. `*.md,docs/`); other files are never read or sent to the embeddings server |
 | `max_files` | `2000` | Files indexed per folder |
 | `max_file_kb` | `1000` | Larger files are skipped |
 | `respect_gitignore` | `true` | Skip files and folders that `.gitignore` files in the searched folder ignore |
@@ -17,6 +18,19 @@
 | `ranking` | `hybrid` | `hybrid`: meaning for questions, exact words first for code names like `ERR_4291`; `semantic`: meaning only; `keyword`: exact words only |
 
 The command line takes the same values as flags; see [Command line](cli.md#options).
+
+## What is indexed: `scope` and `glob`
+
+- **`scope`** (`--scope` on the command line, the `scope` setting, or the tools' `scope` argument)
+  decides what is indexed. It is checked on the file's path before the file is opened, so a file
+  outside it is never read, stored or sent to the embeddings server. Narrowing it removes the
+  passages of files that fall outside it from the folder's index on the next search; widening it
+  indexes the newly included files.
+- **`glob`** (`--glob`, the tools' `glob` argument) only filters results. Everything in scope is
+  still indexed, and so sent to the embeddings server.
+
+Results always respect both. Index files stored for *other* settings (another model, chunk size or
+server) are not touched by a scope change; they keep their text until you clear the folder.
 
 ## When the index is rebuilt
 
@@ -31,6 +45,15 @@ New weights under the same model name are caught two ways:
   index when it changes; `doctor` shows the digest it sees.
 - **Other servers** report no digest. Set `model_revision` (or `--model-revision`, or
   `SCOUT_MODEL_REVISION`) to any new label after changing the weights.
+
+The plugin keeps the digest it looked up for 5 minutes, so after you re-pull a model with
+`ollama pull`, the plugin may take up to 5 minutes to notice and rebuild. The command line checks on
+every command. When the lookup fails, or the server reports no digest, `index` and `doctor` say
+"digest not checked" and the index is kept.
+
+Login details in `base_url` (`http://user:password@host/...`) are never stored, shown or logged:
+the index records the address without them, and messages print it without them. They are not
+used for requests either; for a server that needs a key, set `api_key` (`SCOUT_API_KEY`).
 
 A keyword-only search (`ranking: keyword`) of a folder already indexed with the current settings
 makes no network request: it searches the stored index as it is and notes how many files changed

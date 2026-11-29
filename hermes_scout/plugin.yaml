@@ -41,6 +41,11 @@ config_schema:
     default: 1200
     label: Chunk size (characters)
     description: "A new value rebuilds the folder's index"
+  scope:
+    type: str
+    default: ""
+    label: Indexing scope
+    description: "Only index files matching these comma-separated patterns, e.g. *.md,docs/. Other files are never read or sent to the embeddings server; narrowing it removes their passages. Empty: every eligible file"
   max_files:
     type: int
     default: 2000

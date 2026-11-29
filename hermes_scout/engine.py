@@ -431,6 +431,7 @@ def iter_files(
     is_blocked: BlockCheck | None = None,
     respect_gitignore: bool = True,
     read_documents: bool = True,
+    scope: patterns.PathFilter | None = None,
 ) -> Iterator[Path]:
     """Text files under ``root`` worth indexing, in a stable order, at most ``max_files``. With
     ``read_documents``, documents (``documents.DOCUMENT_EXTENSIONS``: PDF, Word, Excel, PowerPoint and
@@ -439,6 +440,10 @@ def iter_files(
     Hidden entries (dot-names), dependency/build folders, symlinks, binary and oversized files and
     any path ``is_blocked`` refuses are skipped, and so is anything a ``.gitignore`` file in the
     folder tree ignores (unless ``respect_gitignore`` is false).
+
+    ``scope`` (globs relative to ``root``) limits what is indexed at all. It is checked on the path
+    alone, before a file is opened, sniffed or measured, so a file outside it is never read, stored
+    or sent to the embeddings server.
     """
     count = 0
     rules_by_dir: dict[str, list[patterns.Rule]] = {str(root): []}
@@ -462,6 +467,8 @@ def iter_files(
             if name.startswith(".") or not (is_document or suffix in extensions) or path.is_symlink():
                 continue
             if patterns.is_ignored(rules, prefix + name, False):
+                continue
+            if scope and not scope.matches(prefix + name):
                 continue
             try:
                 if is_document:
@@ -528,6 +535,7 @@ def update_index(
         "removed_files": 0,
         "rebuilt": int(opened["rebuild_reason"] is not None),
         "legacy_removed_files": opened["legacy_removed_files"],
+        "digest_checked": int(digest is not None),
     }
     if opened["rebuild_reason"]:
         stats["rebuild_reason"] = opened["rebuild_reason"]
@@ -655,23 +663,22 @@ def looks_like_code(query: str) -> bool:
 def _keyword_ranking(
     conn: sqlite3.Connection, root: Path, index_id: str, query: str, path_filter: patterns.PathFilter | None
 ) -> list[tuple[float, Row]]:
-    """Chunks matching ``query``'s words with their BM25 relevance (higher is better), best first."""
+    """Chunks matching ``query``'s words with their BM25 relevance (higher is better), best first, at
+    most ``_KEYWORD_CANDIDATES``. ``path_filter`` is applied inside the query, before the limit, so
+    stronger matches outside it cannot crowd out the matches inside it."""
     match = keyword_query(query)
     if not match or not has_keyword_index(conn):
         return []
+    where = f"{_FTS_TABLE} MATCH ? AND c.root = ? AND c.model = ?"
+    if path_filter:
+        conn.create_function("scout_path_matches", 1, path_filter.matches, deterministic=True)
+        where += " AND scout_path_matches(c.path)"
     rows = conn.execute(
         f"SELECT -bm25({_FTS_TABLE}), c.rowid, c.path, c.start_line, c.end_line, c.text FROM {_FTS_TABLE} f"
-        " JOIN chunks c ON c.rowid = f.rowid"
-        f" WHERE {_FTS_TABLE} MATCH ? AND c.root = ? AND c.model = ?"
-        f" ORDER BY bm25({_FTS_TABLE}) LIMIT ?",
-        (match, str(root), index_id, _KEYWORD_CANDIDATES * 5),
+        f" JOIN chunks c ON c.rowid = f.rowid WHERE {where} ORDER BY bm25({_FTS_TABLE}) LIMIT ?",
+        (match, str(root), index_id, _KEYWORD_CANDIDATES),
     )
-    ranked: list[tuple[float, Row]] = [
-        (float(score), (rowid, path, start, end, text))
-        for score, rowid, path, start, end, text in rows
-        if not (path_filter and not path_filter.matches(path))
-    ]
-    return ranked[:_KEYWORD_CANDIDATES]
+    return [(float(score), (rowid, path, start, end, text)) for score, rowid, path, start, end, text in rows]
 
 
 def _result(row: Row, score: float | None) -> dict[str, Any]:

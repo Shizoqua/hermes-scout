@@ -27,6 +27,7 @@ DEFAULTS: dict[str, Any] = {
     "base_url": embeddings.DEFAULT_BASE_URL,
     "embedding_model": embeddings.DEFAULT_MODEL,
     "model_revision": "",
+    "scope": "",
     "top_k": 5,
     "chunk_chars": 1200,
     "max_files": 2000,
@@ -135,6 +136,7 @@ def _prepare(ctx: Any, args: dict[str, Any], *, keyword_only: bool = False) -> P
     if blocked := _read_blocked(root):
         return {"error": blocked}
     endpoint = _Endpoint(ctx)
+    scope = patterns.PathFilter(args.get("scope") if args.get("scope") else _setting(ctx, "scope"))
     files = list(
         engine.iter_files(
             root,
@@ -143,6 +145,7 @@ def _prepare(ctx: Any, args: dict[str, Any], *, keyword_only: bool = False) -> P
             is_blocked=_read_blocked,
             respect_gitignore=_setting(ctx, "respect_gitignore"),
             read_documents=_setting(ctx, "read_documents"),
+            scope=scope,
         )
     )
     conn = _connect()
@@ -157,7 +160,10 @@ def _prepare(ctx: Any, args: dict[str, Any], *, keyword_only: bool = False) -> P
     except BaseException:
         conn.close()
         raise
-    return root, endpoint, patterns.PathFilter(args.get("glob")), conn, stats
+    glob = patterns.PathFilter(args.get("glob"))
+    if scope:
+        stats["scope"] = scope.globs
+    return root, endpoint, patterns.all_of(scope, glob), conn, stats
 
 
 def _top_k(ctx: Any, args: dict[str, Any]) -> int:
@@ -200,8 +206,7 @@ def _search(ctx: Any, args: dict[str, Any]) -> dict[str, Any]:
     note = " ".join(n for n in (note, engine.stale_note(stats.get("changed_files", 0))) if n)
     if note:
         out["note"] = note
-    if path_filter:
-        out["glob"] = path_filter.globs
+    _report_filters(out, args, stats)
     return out
 
 
@@ -263,9 +268,16 @@ def _similar(ctx: Any, args: dict[str, Any]) -> dict[str, Any]:
         "index": stats,
     }
     out["source"] = {"file": rel, "lines": args.get("lines") or None} if rel else {"text": text}
-    if path_filter:
-        out["glob"] = path_filter.globs
+    _report_filters(out, args, stats)
     return out
+
+
+def _report_filters(out: dict[str, Any], args: dict[str, Any], stats: dict[str, Any]) -> None:
+    """Say which result glob and which indexing scope the answer used."""
+    if glob := patterns.PathFilter(args.get("glob")):
+        out["glob"] = glob.globs
+    if "scope" in stats:
+        out["scope"] = stats.pop("scope")
 
 
 def _make_handler(ctx: Any, name: str, run: Callable[[Any, dict[str, Any]], dict[str, Any]]) -> Callable[..., str]:
@@ -328,6 +340,8 @@ def _command(ctx: Any, raw_args: str) -> str:
                 line += f" Rebuilt: {stats['rebuild_reason']}."
             if stats.get("legacy_removed_files"):
                 line += f" Removed {stats['legacy_removed_files']} files indexed by a version before 0.6.0."
+            if not stats.get("digest_checked"):
+                line += " Model digest not checked (the server reported none); the index was kept."
             return line
         if action == "clear":
             if not rest:

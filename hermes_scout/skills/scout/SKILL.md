@@ -32,6 +32,8 @@ tags: [search, files, notes, code, retrieval]
 1. Pass the folder as `path` when it is not the working directory.
 2. Write the query as a plain question or description, not a keyword list.
 3. Narrow with `glob` when the user names a kind of file: `*.md`, `docs/`, `src/**/*.py`.
+   Use `scope` only when the user wants files kept out of the index (for example, private
+   folders): it changes what is indexed, so changing it back and forth re-reads files.
 4. Read the returned passages, then open the best file at the given line range before answering.
    Cite the file path and lines in the answer. For documents, the lines count lines of the
    extracted text, so cite the page, slide or sheet from the result's first line instead.

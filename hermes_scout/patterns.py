@@ -125,3 +125,22 @@ class PathFilter:
 
     def matches(self, rel_path: str) -> bool:
         return not self._regexes or any(r.match(rel_path) for r in self._regexes)
+
+
+class AllOf(PathFilter):
+    """A filter that matches a path only when every one of ``filters`` matches it (empty ones are
+    ignored): the indexing scope and the result glob applied together."""
+
+    def __init__(self, filters: list[PathFilter]) -> None:
+        self.filters = [f for f in filters if f]
+        self.globs = [g for f in self.filters for g in f.globs]
+
+    def __bool__(self) -> bool:
+        return bool(self.filters)
+
+    def matches(self, rel_path: str) -> bool:
+        return all(f.matches(rel_path) for f in self.filters)
+
+
+def all_of(*filters: PathFilter | None) -> AllOf:
+    return AllOf([f for f in filters if f is not None])

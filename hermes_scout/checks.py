@@ -44,7 +44,8 @@ def run_checks(
             Check(
                 True,
                 "Embeddings",
-                f"{base_url} answered with {len(vector)}-number vectors from {model} (probe fingerprint {probe})",
+                f"{embeddings.display_url(base_url)} answered with {len(vector)}-number vectors from {model} "
+                f"(probe fingerprint {probe})",
             )
         )
     except embeddings.EmbeddingError as err:
@@ -54,8 +55,8 @@ def run_checks(
             detail = f"{model} digest {digest[:19]}, reported by the server; a new digest rebuilds the index"
         else:
             detail = (
-                f"the server reports no digest for {model} (only Ollama does); "
-                "set model_revision (--model-revision) when its weights change"
+                f"digest not checked: the server gave none for {model} (only Ollama reports one, and the "
+                "lookup gives up on any error); set model_revision (--model-revision) when its weights change"
             )
         checks.append(Check(True, "Model", detail))
 

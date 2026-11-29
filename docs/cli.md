@@ -85,7 +85,8 @@ hermes-scout clear --all       # forget every index
 | `--max-file-kb` | (none) | `1000` |
 | `--no-gitignore` | (none) | off: files `.gitignore` ignores are skipped |
 | `--no-documents` | (none) | off: PDF, Word, Excel, PowerPoint and OpenDocument files are indexed |
-| `-g`, `--glob` | (none) | every indexed file |
+| `--scope` | (none) | every eligible file; limits what is indexed, see [scope and glob](configuration.md#what-is-indexed-scope-and-glob) |
+| `-g`, `--glob` | (none) | every indexed file; filters results only |
 | `--ranking` (search) | (none) | `hybrid` |
 
 Exit codes: `0` success, `1` the embeddings server failed (or, for `doctor`, a check failed), `2` a

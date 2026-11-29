@@ -4,6 +4,7 @@ import hashlib
 import os
 import re
 import sqlite3
+from pathlib import Path
 
 import pytest
 
@@ -602,3 +603,87 @@ def test_changes_since_index_counts_without_reading(tmp_path, conn):
     (tmp_path / "b.md").unlink()
     files = list(engine.iter_files(tmp_path))
     assert engine.changes_since_index(conn, tmp_path, ident().id, files) == 3
+
+
+# --- 0.6.0 task B: indexing scope, applied before any file is opened ------------------------------
+
+
+@pytest.fixture
+def opened(monkeypatch):
+    """Every path whose content hermes-scout opens: the binary sniff, the read and document extraction."""
+    from hermes_scout import documents
+
+    seen = []
+    for module, name in ((engine, "_is_text"), (engine, "read_file"), (documents, "extract_text")):
+        original = getattr(module, name)
+
+        def spy(path, *args, _original=original, **kwargs):
+            seen.append(Path(path).name)
+            return _original(path, *args, **kwargs)
+
+        monkeypatch.setattr(module, name, spy)
+    return seen
+
+
+def _scoped_folder(root):
+    write(root / "notes" / "plan.md", "the backup plan runs nightly")
+    write(root / "src" / "secret.py", "API_TOKEN = 'do-not-send-this'")
+    write(root / "src" / "keep.md", "kept notes")
+    return root
+
+
+def test_scope_is_applied_before_any_file_is_opened(tmp_path, conn, opened):
+    root = _scoped_folder(tmp_path)
+    embedder = CountingEmbedder()
+    files = list(engine.iter_files(root, scope=patterns.PathFilter(["*.md"])))
+    assert sorted(p.name for p in files) == ["keep.md", "plan.md"]
+    engine.update_index(conn, root, ident(), embedder, files)
+    assert "secret.py" not in opened and all("do-not-send-this" not in t for t in embedder.texts)
+    stored = conn.execute("SELECT path FROM files UNION SELECT path FROM chunks").fetchall()
+    assert ("src/secret.py",) not in stored
+
+
+def test_scope_folders_and_no_scope(tmp_path):
+    root = _scoped_folder(tmp_path)
+    assert [p.name for p in engine.iter_files(root, scope=patterns.PathFilter(["notes/"]))] == ["plan.md"]
+    assert len(list(engine.iter_files(root, scope=patterns.PathFilter([])))) == 3
+
+
+def test_narrowing_scope_removes_the_files_chunks_from_the_partition(tmp_path, conn):
+    root = _scoped_folder(tmp_path)
+    engine.update_index(conn, root, ident(), toy_embed, list(engine.iter_files(root)))
+    narrowed = engine.update_index(
+        conn, root, ident(), toy_embed, list(engine.iter_files(root, scope=patterns.PathFilter(["*.md"])))
+    )
+    assert narrowed["removed_files"] == 1 and narrowed["indexed_files"] == 0
+    rows = conn.execute("SELECT text FROM chunks").fetchall()
+    assert rows and all("do-not-send-this" not in text for (text,) in rows)
+    assert conn.execute("SELECT COUNT(*) FROM chunks_fts WHERE chunks_fts MATCH 'API_TOKEN'").fetchone()[0] == 0
+
+
+def test_a_scoped_first_index_removes_legacy_text_of_out_of_scope_files(tmp_path, conn):
+    root = _scoped_folder(tmp_path)
+    engine.update_index(conn, root, "nomic-embed-text", toy_embed, list(engine.iter_files(root)))
+    conn.execute("DELETE FROM partitions")  # a v0.5.0 index of the whole folder
+    files = list(engine.iter_files(root, scope=patterns.PathFilter(["*.md"])))
+    stats = engine.update_index(conn, root, ident(), toy_embed, files)
+    assert stats["legacy_removed_files"] == 3
+    assert conn.execute("SELECT COUNT(*) FROM chunks WHERE text LIKE '%do-not-send-this%'").fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM chunks_fts WHERE chunks_fts MATCH 'API_TOKEN'").fetchone()[0] == 0
+
+
+def test_all_filters_must_match():
+    both = patterns.all_of(patterns.PathFilter(["*.md"]), patterns.PathFilter(["notes/"]))
+    assert both.matches("notes/a.md") and not both.matches("src/a.md") and not both.matches("notes/a.py")
+    assert bool(both) and not patterns.all_of(patterns.PathFilter([]), None)
+    assert patterns.all_of(None, None).matches("anything")
+
+
+# --- 0.6.0 items folded into task B -------------------------------------------------------------
+
+
+def test_only_the_default_port_of_each_scheme_is_dropped_and_path_case_is_kept():
+    assert engine.normalize_base_url("http://host:443/v1") == "http://host:443/v1"
+    assert engine.normalize_base_url("https://host:80/v1") == "https://host:80/v1"
+    assert engine.normalize_base_url("HTTPS://Host:443/V1/Embed/") == "https://host/V1/Embed"
+    assert engine.normalize_base_url("http://HOST:80/Api") == "http://host/Api"
