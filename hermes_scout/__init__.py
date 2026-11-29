@@ -168,7 +168,7 @@ def _prepare(ctx: Any, args: dict[str, Any], *, keyword_only: bool = False) -> P
         else:
             digest = endpoint.digest()
             with _INDEX_LOCK:
-                stats = engine.update_index(conn, root, identity, endpoint.embed, files, digest=digest)
+                stats = engine.update_index(conn, root, identity, endpoint.embed, files, digest=digest, scope=scope)
     except BaseException:
         conn.close()
         raise
@@ -387,6 +387,10 @@ def _command(ctx: Any, raw_args: str) -> str:
                 line += f" Rebuilt: {stats['rebuild_reason']}."
             if stats.get("legacy_removed_files"):
                 line += f" Removed {stats['legacy_removed_files']} files indexed by a version before 0.6.0."
+            if stats.get("scope_removed_files"):
+                line += (
+                    f" Removed {stats['scope_removed_files']} files outside the stored scope from the searchable index."
+                )
             if not stats.get("digest_checked"):
                 line += " Model digest not checked (the server reported none); the index was kept."
             return line

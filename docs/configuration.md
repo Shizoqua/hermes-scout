@@ -78,6 +78,8 @@ list both spellings (`--scope '*.md' --scope '*.MD'`) if your files use both. Th
   scope. The excluded files' entries (chunks, keyword rows, and rows left by versions before 0.6.0)
   are removed from the searchable index on the next index run, meaning the next `index`, or any
   search other than a keyword-only search of a folder already indexed with the current settings.
+  They are removed from every index of the folder, including indexes kept for other settings, so
+  widening the scope later cannot bring back an old copy: those files are read and embedded again.
 - **Widening** needs an index run before the newly included files can appear: a file that has not
   been indexed under the current scope is never in results.
 
@@ -87,9 +89,6 @@ list both spellings (`--scope '*.md' --scope '*.MD'`) if your files use both. Th
 that call's results, within the stored scope. They never delete, re-index or widen anything, and
 never change the stored scope: asking for `*.py` when the stored scope is `*.md` returns nothing,
 and reads no `.py` file.
-
-Index partitions for *other* settings (another model, chunk size or server) are not touched by a
-scope change.
 
 ## What removal leaves on disk
 
@@ -130,7 +129,9 @@ New weights under the same model name are caught two ways:
 The plugin keeps the digest it looked up for 5 minutes, so after you re-pull a model with
 `ollama pull`, the plugin may take up to 5 minutes to notice and rebuild. The command line checks on
 every command. When the lookup fails, or the server reports no digest, `index` and `doctor` say
-"digest not checked" and the index is kept.
+"digest not checked" and the index is kept. An index built while no digest was known is rebuilt the first time a digest is
+known, because its vectors may come from other weights than the ones now reported ("Rebuilt: model
+digest first checked"). A keyword-only search of an index already built never looks the digest up.
 
 Login details in `base_url` (`http://user:password@host/...`) are ignored: hermes-scout removes them
 before sending any request, prints a warning (without the password), and never stores, shows or logs

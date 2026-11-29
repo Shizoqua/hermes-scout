@@ -23,6 +23,8 @@ the settings they were built with; run `clear` to remove their text from the ind
   `--model-revision`, `SCOUT_MODEL_REVISION`) after changing their weights. `index` and `doctor` say
   "digest not checked" when no digest was available, and the index is kept. The plugin caches the
   digest for 5 minutes, so it may notice a re-pulled model up to 5 minutes later.
+  An index built while no digest was known is rebuilt the first time one is known, so vectors from
+  different weights are never mixed.
 - A keyword search filtered to some files (`glob`) no longer misses their matches when more than
   1,000 stronger matches sit in other files: the filter is applied before the candidate limit.
 - Login details in the server address (`http://user:password@host/...`) broke every request and
@@ -47,7 +49,8 @@ the settings they were built with; run `clear` to remove their text from the ind
   case-sensitive on every operating system. It is checked on the file's
   path before the file is opened, so files outside it are never read, stored or sent to the
   embeddings server. Narrowing it filters results at once and removes the excluded entries from the
-  searchable index on the next index run; widening needs an index run before new files appear.
+  searchable index on the next index run, in every index of the folder (indexes kept for other
+  settings included); widening needs an index run before new files appear.
 - `--scope` on `search` and `similar`, and the tools' `scope` argument, narrow that call's results
   only, within the stored scope; like `glob`, they never delete, re-index or change the stored
   scope.

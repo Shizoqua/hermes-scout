@@ -324,7 +324,8 @@ def open_partition(
 
     * delete the folder's legacy (pre-0.6.0) rows, which have no settings record;
     * empty the partition when the server reports a model ``digest`` different from the one it was
-      built with, or when it was built with another chunker or chunk size;
+      built with, when it holds files but was built while no digest was known (its vectors may
+      come from other weights), or when it was built with another chunker or chunk size;
     * record the settings and the digest (an unknown digest keeps the stored one).
 
     Returns what happened, for the caller to report."""
@@ -338,8 +339,16 @@ def open_partition(
         ).fetchone()
         previous = row[0] if row else None
         reason = None
+        populated = row is not None and (
+            conn.execute("SELECT 1 FROM files WHERE root = ? AND model = ? LIMIT 1", (key, identity.id)).fetchone()
+            is not None
+        )
         if row and digest and previous and digest != previous:
             reason = "model digest changed"
+        elif populated and digest and not previous:
+            # Built while the server reported no digest: its vectors may come from other weights
+            # than the ones now reported, so they cannot be trusted alongside new ones.
+            reason = "model digest first checked"
         elif row and (row[1], row[2]) != (identity.chunk_chars, CHUNKER_VERSION):
             reason = "chunk settings changed"
         if reason:
@@ -359,6 +368,26 @@ def open_partition(
             ),
         )
     return {"legacy_removed_files": legacy, "rebuild_reason": reason, "previous_digest": previous, "digest": digest}
+
+
+def remove_out_of_scope(conn: sqlite3.Connection, root: Path, scope: patterns.PathFilter | None) -> int:
+    """Remove from the searchable index every file of ``root`` outside ``scope``, in every partition
+    of the folder (not only the one in use), with its chunks and keyword rows. Returns the number of
+    file records removed. This is a logical deletion: the text can stay in the database file's free
+    pages until ``clear_index`` rebuilds it. Without a scope, nothing is removed."""
+    if not scope:
+        return 0
+    key, fts = str(root), has_keyword_index(conn)
+    excluded = [
+        (str(model), str(path))
+        for model, path in conn.execute("SELECT model, path FROM files WHERE root = ?", (key,))
+        if not scope.matches(str(path))
+    ]
+    with conn:
+        for model, path in excluded:
+            _delete_chunks(conn, key, model, path, fts)
+            conn.execute("DELETE FROM files WHERE root = ? AND model = ? AND path = ?", (key, model, path))
+    return len(excluded)
 
 
 def stats_without_refresh(conn: sqlite3.Connection, root: Path, index_id: str, files: list[Path]) -> dict[str, Any]:
@@ -569,17 +598,21 @@ def update_index(
     max_chars: int = 1200,
     batch_size: int = 32,
     digest: str | None = None,
+    scope: patterns.PathFilter | None = None,
 ) -> dict[str, Any]:
     """Bring ``root``'s partition for ``identity`` in line with ``files``: embed new or changed files,
     keep unchanged ones, drop files that are gone. Returns counts for the caller to report.
 
     ``identity`` is normally an ``IndexIdentity`` (its chunk size wins over ``max_chars``). A plain
     string is a partition id chosen by the caller, chunked at ``max_chars``: for scripts and tests.
-    ``digest`` is the model digest the server reported, if any (see ``open_partition``)."""
+    ``digest`` is the model digest the server reported, if any (see ``open_partition``). ``scope``
+    is the folder's stored scope: files outside it are removed from every partition of the folder
+    (see ``remove_out_of_scope``), so a later widening cannot bring back stale entries."""
     if isinstance(identity, str):
         identity = _RawIdentity(identity, "", max_chars)
     model = identity.id
     opened = open_partition(conn, root, identity, digest)
+    scope_removed = remove_out_of_scope(conn, root, scope)
     max_chars = identity.chunk_chars
     key = str(root)
     known = {
@@ -592,6 +625,7 @@ def update_index(
         "removed_files": 0,
         "rebuilt": int(opened["rebuild_reason"] is not None),
         "legacy_removed_files": opened["legacy_removed_files"],
+        "scope_removed_files": scope_removed,
         "digest_checked": int(digest is not None),
     }
     if opened["rebuild_reason"]:
