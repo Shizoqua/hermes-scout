@@ -54,8 +54,14 @@ jobs:
 
   package:
     # Build the sdist and wheel, install each in a fresh venv, run --version and doctor against a
-    # loopback embeddings server, and run the sdist's own tests against the installed package.
-    runs-on: ubuntu-latest
+    # loopback embeddings server, and run the sdist's own tests against the installed package,
+    # on Linux, Windows and macOS.
+    name: package (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:

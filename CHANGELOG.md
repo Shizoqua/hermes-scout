@@ -60,9 +60,9 @@ the settings they were built with; run `clear` to remove their text from the ind
   indexes kept for other settings, which keep their text until the folder is cleared. `index` says
   why an index was rebuilt.
 - Results from `--json` and the tools include `index_id`, the stored index they came from.
-- A `package` CI job builds the sdist and wheel, installs each in a fresh environment, runs
-  `hermes-scout --version` and `doctor` against a loopback server, and runs the sdist's tests
-  against the installed package (`scripts/check_install.py`).
+- A `package` CI job, on Linux, Windows and macOS, builds the sdist and wheel, installs each in a
+  fresh environment, runs `hermes-scout --version` and `doctor` against a loopback server, and runs
+  the sdist's tests against the installed package (`scripts/check_install.py`).
 - The benchmark workflow records the model digest after pulling it and checks it once one is
   pinned.
 
