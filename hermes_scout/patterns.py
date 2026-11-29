@@ -141,6 +141,7 @@ class AllOf(PathFilter):
     ignored): the indexing scope and the result glob applied together."""
 
     def __init__(self, filters: list[PathFilter]) -> None:
+        super().__init__(None)
         self.filters = [f for f in filters if f]
         self.globs = [g for f in self.filters for g in f.globs]
 
