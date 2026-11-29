@@ -1,5 +1,5 @@
 name: hermes-scout
-version: 0.5.0
+version: 0.6.0
 description: Search local files by meaning with embeddings from any OpenAI-compatible server (Ollama by default)
 author: Lanre Shittu
 manifest_version: 2
@@ -22,6 +22,11 @@ config_schema:
     default: nomic-embed-text
     label: Embedding model
     description: "Model name the endpoint serves (for Ollama: run `ollama pull nomic-embed-text` once)"
+  model_revision:
+    type: str
+    default: ""
+    label: Model revision
+    description: "Optional label for the model's weights. Change it to rebuild the index when a server other than Ollama gets new weights under the same name (Ollama's digest is checked automatically)"
   api_key:
     type: secret
     env: SCOUT_API_KEY
@@ -35,7 +40,12 @@ config_schema:
     type: int
     default: 1200
     label: Chunk size (characters)
-    description: "Changing it applies to files indexed afterwards"
+    description: "A new value rebuilds the folder's index"
+  scope:
+    type: str
+    default: ""
+    label: Indexing scope
+    description: "The stored scope: only index files matching these comma-separated, case-sensitive patterns, e.g. *.md,docs/. Written as each indexed folder's stored scope; if hermes-scout index --scope set a different one for a folder, that folder is not indexed until they match. Other files are never read or sent to the embeddings server; narrowing it removes their passages from the searchable index on the next index run (the text can stay in the index file until /scout clear). Empty: every eligible file"
   max_files:
     type: int
     default: 2000

@@ -286,3 +286,248 @@ def test_scout_command_help_and_errors(plugin):
     assert _scout(plugin, "") == plugin.COMMAND_HELP
     assert _scout(plugin, "nonsense") == plugin.COMMAND_HELP
     assert _scout(plugin, "index missing-folder").startswith("error: not a folder")
+
+
+# --- 0.6.0 task A ---------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def digests(plugin, monkeypatch):
+    """Record every model-digest lookup the plugin makes, and choose its answer."""
+    state = {"calls": [], "digest": "sha256:" + "a" * 64}
+
+    def fake_digest(base_url, model, **kwargs):
+        state["calls"].append((base_url, model))
+        return state["digest"]
+
+    monkeypatch.setattr(plugin.embeddings, "model_digest", fake_digest)
+    plugin._DIGEST_CACHE.clear()
+    yield state
+    plugin._DIGEST_CACHE.clear()
+
+
+def test_keyword_search_on_a_warm_index_makes_no_requests(plugin, digests):
+    (plugin.work / "a.md").write_text("rate limit retries", encoding="utf-8")
+    (plugin.work / "b.md").write_text("pasta water", encoding="utf-8")
+    _call(plugin, {"query": "rate limit"})
+    plugin.calls.clear()
+    digests["calls"].clear()
+    out = _call(plugin, {"query": "rate limit", "ranking": "keyword"})
+    assert out["results"][0]["path"] == "a.md" and "note" not in out
+    assert plugin.calls == [] and digests["calls"] == []
+    (plugin.work / "b.md").write_text("pasta water, salted", encoding="utf-8")
+    out = _call(plugin, {"query": "rate limit", "ranking": "keyword"})
+    assert "1 file changed since" in out["note"] and plugin.calls == [] and digests["calls"] == []
+
+
+def test_the_digest_lookup_is_cached_between_searches(plugin, digests):
+    (plugin.work / "a.md").write_text("alpha", encoding="utf-8")
+    _call(plugin, {"query": "alpha"})
+    _call(plugin, {"query": "alpha"})
+    assert len(digests["calls"]) == 1
+
+
+def test_a_new_digest_rebuilds_after_the_cache_expires(plugin, digests, monkeypatch):
+    (plugin.work / "a.md").write_text("alpha", encoding="utf-8")
+    assert _call(plugin, {"query": "alpha"})["index"]["indexed_files"] == 1
+    digests["digest"] = "sha256:" + "b" * 64
+    plugin._DIGEST_CACHE.clear()  # as if the cache entry had expired
+    out = _call(plugin, {"query": "alpha"})
+    assert out["index"]["indexed_files"] == 1 and out["index"]["rebuilt"] == 1
+
+
+def test_model_revision_setting_picks_a_separate_partition(plugin, digests):
+    (plugin.work / "a.md").write_text("alpha", encoding="utf-8")
+    plain = _call(plugin, {"query": "alpha"})["index_id"]
+    revised = _call(plugin, {"query": "alpha"}, settings={"model_revision": "r2"})["index_id"]
+    assert plain != revised and plain.startswith("nomic-embed-text@")
+
+
+def test_scout_doctor_shows_the_model_digest(plugin, digests):
+    assert "digest sha256:aaaaaaaaaaaa" in _scout(plugin, "doctor")
+
+
+# --- 0.6.0 task B and folded items ------------------------------------------------------------
+
+from hermes_scout import embeddings as _embeddings  # noqa: E402
+
+REAL_EMBED_TEXTS = _embeddings.embed_texts  # saved at import, before any fixture stubs it
+
+
+def _secret_folder(plugin):
+    (plugin.work / "plan.md").write_text("the backup plan runs nightly", encoding="utf-8")
+    (plugin.work / "secret.py").write_text("API_TOKEN = 'do-not-send-this'", encoding="utf-8")
+
+
+def _sent(plugin):
+    return [text for texts, _ in plugin.calls for text in texts]
+
+
+def test_scope_setting_keeps_files_from_the_embedding_server(plugin, digests):
+    _secret_folder(plugin)
+    out = _call(plugin, {"query": "backup"}, settings={"scope": "*.md"})
+    assert [r["path"] for r in out["results"]] == ["plan.md"]
+    assert _sent(plugin) and all("do-not-send-this" not in t for t in _sent(plugin))
+
+
+def test_cli_and_plugin_build_the_same_index_for_the_same_settings(plugin, loopback, tmp_path, capsys):
+    import sqlite3
+
+    from hermes_scout import cli
+
+    _secret_folder(plugin)
+    settings = {"base_url": loopback["url"], "scope": "*.md"}
+    plugin_id = _call(plugin, {"query": "backup"}, settings=settings)["index_id"]
+    cli_db = tmp_path / "cli.db"
+    argv = ["index", str(plugin.work), "--base-url", loopback["url"], "--scope", "*.md", "--index", str(cli_db)]
+    assert cli.main(argv) == 0
+    capsys.readouterr()
+
+    def rows(db):
+        query = "SELECT model, path, start_line, end_line, text, vec FROM chunks ORDER BY path, start_line"
+        check = sqlite3.connect(db)
+        try:
+            return check.execute(query).fetchall()
+        finally:
+            check.close()
+
+    cli_rows, plugin_rows = rows(cli_db), rows(tmp_path / "data" / "index.db")
+    assert cli_rows == plugin_rows and cli_rows and {r[0] for r in cli_rows} == {plugin_id}
+
+
+def test_plugin_says_when_the_digest_was_not_checked(plugin, digests):
+    digests["digest"] = None
+    (plugin.work / "a.md").write_text("alpha", encoding="utf-8")
+    assert "digest not checked" in _scout(plugin, "index")
+    assert "digest not checked" in _scout(plugin, "doctor")
+
+
+def _plugin_chunk_paths(plugin):
+    import sqlite3
+
+    conn = sqlite3.connect(plugin.work.parent / "data" / "index.db")
+    try:
+        return sorted({row[0] for row in conn.execute("SELECT path FROM chunks")})
+    finally:
+        conn.close()
+
+
+def test_a_scope_argument_narrows_results_but_never_changes_the_index(plugin, digests):
+    _secret_folder(plugin)
+    _call(plugin, {"query": "plan"})  # no scope setting: everything indexed
+    before = _plugin_chunk_paths(plugin)
+    out = _call(plugin, {"query": "token", "scope": "*.md"})
+    assert [r["path"] for r in out["results"]] == ["plan.md"] and out["result_scope"] == ["*.md"]
+    assert out["index"]["removed_files"] == 0 and _plugin_chunk_paths(plugin) == before == ["plan.md", "secret.py"]
+    assert "scope" not in out  # no stored scope
+
+
+def test_a_wider_scope_argument_never_indexes_beyond_the_setting(plugin, digests):
+    _secret_folder(plugin)
+    settings = {"scope": "*.md"}
+    _call(plugin, {"query": "plan"}, settings=settings)
+    plugin.calls.clear()
+    for scope in ("*.py", "*"):
+        out = _call(plugin, {"query": "token", "scope": scope}, settings=settings)
+        assert all(r["path"] != "secret.py" for r in out["results"]) and out["scope"] == ["*.md"]
+        assert out["index"]["indexed_files"] == 0
+    assert plugin.calls == [] or all("do-not-send-this" not in t for t in _sent(plugin))
+    assert _plugin_chunk_paths(plugin) == ["plan.md"]
+
+
+def test_plugin_similar_respects_the_setting_and_the_argument_and_doctor_shows_the_setting(plugin, digests):
+    _secret_folder(plugin)
+    (plugin.work / "more.txt").write_text("more about the backup plan", encoding="utf-8")
+    settings = {"scope": "*.md,*.txt"}
+    out = _call(plugin, {"text": "API token backup"}, settings=settings, tool="scout_similar")
+    assert {r["path"] for r in out["results"]} == {"plan.md", "more.txt"}
+    out = _call(plugin, {"text": "API token backup", "scope": "*.md"}, settings=settings, tool="scout_similar")
+    assert [r["path"] for r in out["results"]] == ["plan.md"]
+    assert _plugin_chunk_paths(plugin) == ["more.txt", "plan.md"]
+    ctx = FakeCtx(settings)
+    plugin.register(ctx)
+    assert "Scope: setting: only *.md, *.txt" in ctx.commands["scout"]("doctor")
+
+
+def test_plugin_never_shows_logs_or_stores_login_details(plugin, monkeypatch, caplog, loopback):
+    user, password = "zq-user-7731", "zq-pass-9902"
+    (plugin.work / "a.md").write_text("alpha", encoding="utf-8")
+    caplog.set_level("DEBUG")
+    monkeypatch.setattr(plugin.embeddings, "embed_texts", REAL_EMBED_TEXTS)  # the real HTTP client
+    plugin._DIGEST_CACHE.clear()
+    url = loopback["url"].replace("http://", f"http://{user}:{password}@")
+    good = _call(plugin, {"query": "alpha"}, settings={"base_url": url})
+    assert good["results"] and "login details" in good["note"]
+    down = _call(plugin, {"query": "alpha"}, settings={"base_url": f"http://{user}:{password}@127.0.0.1:9/v1"})
+    assert "cannot reach" in down["error"]
+    ctx = FakeCtx({"base_url": url})
+    plugin.register(ctx)
+    texts = [json.dumps(good), json.dumps(down), ctx.commands["scout"]("doctor"), ctx.commands["scout"]("status")]
+    texts.append(caplog.text)
+    assert "login details" in caplog.text
+    raw = (plugin.work.parent / "data" / "index.db").read_bytes()
+    for secret in (user, password):
+        assert all(secret not in text for text in texts) and secret.encode() not in raw
+    assert set(loopback["auth"]) == {None}
+
+
+# --- 0.6.0: one stored scope per folder, shared by the command line and the plugin -------------
+
+
+def _shared(plugin, loopback, capsys, *argv):
+    """Run the command line on the plugin's own index file and loopback server."""
+    from hermes_scout import cli
+
+    db = plugin.work.parent / "data" / "index.db"
+    db.parent.mkdir(exist_ok=True)
+    code = cli.main([*argv, "--base-url", loopback["url"], "--index", str(db)])
+    out = capsys.readouterr()
+    return code, out.out + out.err
+
+
+def test_a_plugin_scope_never_undoes_a_cli_scope_on_the_same_index(plugin, digests, loopback, capsys):
+    _secret_folder(plugin)
+    settings = {"base_url": loopback["url"]}
+    code, out = _shared(plugin, loopback, capsys, "index", str(plugin.work), "--scope", "*.py")
+    assert code == 0 and _plugin_chunk_paths(plugin) == ["secret.py"]
+    plugin.calls.clear()  # the command line shares the stubbed embeddings client
+    refused = _call(plugin, {"query": "plan"}, settings=settings | {"scope": "*.md"})
+    assert (
+        "stored scope" in refused["error"] and "*.py" in refused["error"] and "hermes-scout index" in refused["error"]
+    )
+    assert _plugin_chunk_paths(plugin) == ["secret.py"] and plugin.calls == []
+    follows = _call(plugin, {"query": "token"}, settings=settings)  # no setting: the folder's stored scope applies
+    assert follows["scope"] == ["*.py"] and follows["index"]["removed_files"] == 0
+    assert _plugin_chunk_paths(plugin) == ["secret.py"]
+
+
+def test_a_cli_run_follows_and_reports_the_plugin_scope(plugin, digests, loopback, capsys):
+    _secret_folder(plugin)
+    settings = {"base_url": loopback["url"], "scope": "*.md"}
+    _call(plugin, {"query": "plan"}, settings=settings)
+    assert _plugin_chunk_paths(plugin) == ["plan.md"]
+    code, out = _shared(plugin, loopback, capsys, "search", "token", str(plugin.work), "--json")
+    payload = json.loads(out[out.index("{") :])
+    assert code == 0 and payload["scope"] == ["*.md"] and payload["index"]["removed_files"] == 0
+    code, out = _shared(plugin, loopback, capsys, "doctor")
+    assert "*.md (set by the plugin's scope setting)" in out
+    code, out = _shared(plugin, loopback, capsys, "index", str(plugin.work), "--scope", "*.py")
+    assert code == 0 and "replaces the stored scope *.md (set by the plugin's scope setting)" in out
+    refused = _call(plugin, {"query": "plan"}, settings=settings)
+    assert "error" in refused and _plugin_chunk_paths(plugin) == ["secret.py"]
+    report = _scout_with(plugin, settings, "doctor")
+    assert "*.py (set by hermes-scout index --scope)" in report and "differs from the scope setting" in report
+
+
+def test_emptying_the_plugin_setting_removes_the_scope_it_wrote(plugin, digests, loopback):
+    _secret_folder(plugin)
+    _call(plugin, {"query": "plan"}, settings={"scope": "*.md"})
+    assert _plugin_chunk_paths(plugin) == ["plan.md"]
+    out = _call(plugin, {"query": "plan"}, settings={"scope": ""})
+    assert "scope" not in out and _plugin_chunk_paths(plugin) == ["plan.md", "secret.py"]
+
+
+def _scout_with(plugin, settings, raw_args):
+    ctx = FakeCtx(settings)
+    plugin.register(ctx)
+    return ctx.commands["scout"](raw_args)

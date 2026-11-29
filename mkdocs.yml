@@ -79,3 +79,4 @@ exclude_docs: |
   banner.svg
   visuals/
   demo.cast
+  dev-notes/

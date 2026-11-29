@@ -78,7 +78,7 @@ Keyword search only finds the words you remember. Notes say "back off and retry"
 those phrasings. Semantic search compares *meaning*: the query and every passage are turned into
 embedding vectors, and the passages pointing in the most similar direction come back first.
 
-![Keyword search: the question shares no words with docs/backups.md, so it is not found](docs/problem.png)
+![Keyword search: none of the question's words left after filler-word removal appear in docs/backups.md, so it is not found](docs/problem.png)
 
 ![hermes-scout: the same question puts docs/backups.md first, and the code name E4021 still works](docs/solution.png)
 
@@ -133,8 +133,9 @@ index and return the file, the lines and a score. Details in [How it works](#how
 
 - **Excel, PowerPoint and OpenDocument files** are searched too (`.xlsx`, `.pptx`, `.odt`, `.ods`,
   `.odp`), next to PDF and Word, still with the Python standard library only.
-- **Every result from a document says where it is**: it starts with its `[page N]`, `[slide N]` or
-  `[sheet Name]` line, even when that line is far above the passage.
+- **Results from PDFs, presentations and spreadsheets say where they are**: each starts with its
+  `[page N]`, `[slide N]` or `[sheet Name]` line, even when that line is far above the passage. Word
+  and OpenDocument text files record no page breaks, so their results have no marker.
 
 Version 0.4 brought PDF and Word files, the measured default ranking, `/scout` and `hermes-scout
 doctor`, the built-in skill and the public benchmark. Full list in the [changelog](CHANGELOG.md).
@@ -179,7 +180,8 @@ read. See [PRIVACY.md](PRIVACY.md).
 The demo, the cards and the diagram are made by scripts too: the `demo` workflow records a real
 session (`scripts/record_demo.py`), `scripts/render_demo.py` turns it into `docs/demo.gif` and
 `docs/demo.mp4`, and `scripts/make_visuals.py` renders the pictures (sources in `docs/visuals/`).
-Each screenshot shows real hermes-scout output on the synthetic project in `benchmarks/corpus`, or
+The screenshots are illustrative: `scripts/make_screenshots.py` draws them as images (they are
+not screen captures). Each shows real hermes-scout output on the synthetic project in `benchmarks/corpus`, or
 the measured benchmark numbers, made by [`scripts/make_screenshots.py`](scripts/make_screenshots.py).
 
 ## Features
@@ -187,7 +189,8 @@ the measured benchmark numbers, made by [`scripts/make_screenshots.py`](scripts/
 - **Hybrid search.** Ranks by meaning *and* by exact words together, so it finds "how we handle
   throttling" and `ERR_4291` alike. Switch to meaning-only or keyword-only when you want.
 - **Documents.** Reads the text of PDF, Word, Excel, PowerPoint and OpenDocument files on your own
-  machine; each result says which page, slide or sheet it came from.
+  machine; a result from a PDF, presentation or spreadsheet says which page, slide or sheet it came
+  from (Word and OpenDocument text files record no page breaks, so they have no page marker).
 - **Find similar.** Point at a file or a passage and get the most related files: related notes,
   overlapping docs, code that does something similar.
 - **Local-first.** Works out of the box with Ollama, LM Studio, llama.cpp or vLLM on your own machine.
@@ -197,9 +200,13 @@ the measured benchmark numbers, made by [`scripts/make_screenshots.py`](scripts/
 - **Zero dependencies.** Python standard library only: nothing extra to install or audit.
 - **Respects `.gitignore`.** Files your project ignores (build output, logs, generated code) stay
   out of the index, at every folder level, with `!` re-includes, just like git.
-- **Filters.** Narrow a search to `*.md`, `docs/` or `src/**/*.py` without re-indexing.
+- **Filters.** Narrow a search to `*.md`, `docs/` or `src/**/*.py` without re-indexing, or store a
+  scope for a folder (`hermes-scout index FOLDER --scope '*.md'`, or the plugin's `scope` setting) to
+  keep other files out of the index entirely: they are never read or sent to the embeddings server.
 - **Precise results.** Every hit names the file, the line range and a cosine similarity score
-  (keyword-only searches have no score).
+  (keyword-only searches have no score). For queries made only of code-like names, hybrid ranking
+  orders results by a fused keyword and meaning score, so the list order can differ from the order
+  of the cosine scores shown.
 - **Cross-platform.** Tested on Linux, macOS and Windows with Python 3.11 to 3.14.
 - **Two ways to use it:** as a Hermes tool or as a `hermes-scout` command in any terminal.
 - **Configurable** from the Hermes Desktop settings page or `hermes plugins config hermes-scout`.
@@ -342,7 +349,7 @@ cut short here.
 }
 ```
 
-The answer comes first although the question shares no words with it, and `"indexed_files": 0`
+The answer comes first although none of the question's words, once filler words are removed, appear in it, and `"indexed_files": 0`
 shows that this search reused the index instead of embedding the folder again.
 
 ## How it works
@@ -410,15 +417,17 @@ Any server that implements the OpenAI `POST /embeddings` API works. Set `base_ur
 
 In Hermes, edit them in the Desktop app (**Settings → Plugins → hermes-scout**) or with
 `hermes plugins config hermes-scout`. The command line takes the same settings as flags
-(`--base-url`, `--model`, `--chunk-chars`, `--max-files`, `--max-file-kb`, `--no-gitignore`, `--no-documents`, `-k`).
+(`--base-url`, `--model`, `--model-revision`, `--chunk-chars`, `--max-files`, `--max-file-kb`, `--no-gitignore`, `--no-documents`, `-k`).
 
 | Setting | Default | Meaning |
 |---|---|---|
 | `base_url` | `http://localhost:11434/v1` | OpenAI-compatible base URL; the plugin calls `<base_url>/embeddings` |
 | `embedding_model` | `nomic-embed-text` | Model name the endpoint serves |
+| `model_revision` | not set | Any label for the model's weights; change it to rebuild when a server other than Ollama gets new weights under the same name |
 | `api_key` | not set | Only for hosted endpoints; stored by Hermes as `SCOUT_API_KEY` |
 | `top_k` | `5` | Passages returned per search (the model may ask for 1 to 20) |
-| `chunk_chars` | `1200` | Chunk size in characters; applies to files indexed afterwards |
+| `chunk_chars` | `1200` | Chunk size in characters; a new value rebuilds the folder's index |
+| `scope` | not set | The stored scope: only index files matching these comma-separated patterns (e.g. `*.md,docs/`); other files are never read or sent to the embeddings server (on the command line: `index FOLDER --scope`) |
 | `max_files` | `2000` | Files indexed per folder |
 | `max_file_kb` | `1000` | Larger files are skipped |
 | `respect_gitignore` | `true` | Skip files and folders that `.gitignore` files in the searched folder ignore |
@@ -461,8 +470,10 @@ The short version is below; [PRIVACY.md](PRIVACY.md) answers the common question
   that folder.
 - **Results:** the passages a search returns go to Hermes, which reads them with the model you
   chose for Hermes, as it would any file it opens. With a hosted model, that provider sees them.
-- **Files written:** the index database in the plugin's own data folder only. `/scout clear`
-  deletes rows from it; nothing else is ever deleted.
+- **Files written:** the index database in the plugin's own data folder only. Text removed from
+  the index (files that changed, were deleted or left the scope) is deleted logically and can stay
+  in the file until `/scout clear`, which removes it from the file (keyword-index merge and VACUUM).
+  Nothing else is ever deleted.
 - **Health check:** `/scout doctor` sends one fixed test sentence to the embeddings endpoint.
 - **Credentials:** the optional API key is read through Hermes's secret store and sent only to the
   configured endpoint. It is dropped if the endpoint redirects to another origin.

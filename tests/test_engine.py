@@ -4,10 +4,11 @@ import hashlib
 import os
 import re
 import sqlite3
+from pathlib import Path
 
 import pytest
 
-from hermes_scout import engine
+from hermes_scout import engine, patterns
 
 DIM = 64
 
@@ -451,3 +452,382 @@ def test_fuse_scores_handles_empty_and_flat_lists():
 )
 def test_looks_like_code(query, expected):
     assert engine.looks_like_code(query) is expected
+
+
+def test_keyword_results_inside_the_glob_survive_many_better_matches_outside_it(tmp_path, conn):
+    """Issue 3: more than the keyword candidate limit of stronger matches outside the result glob
+    must not push the only matching file inside it out of the results."""
+    for n in range(1100):
+        write(tmp_path / "logs" / f"run{n:04}.txt", "E4021 E4021 E4021")
+    write(tmp_path / "docs" / "errors.md", "E4021 means the card was declined. " + "Details follow. " * 40)
+    files = list(engine.iter_files(tmp_path, max_files=5000))
+    engine.update_index(conn, tmp_path, "m", toy_embed, files)
+    found = engine.search(
+        conn, tmp_path, "m", None, 5, patterns.PathFilter(["docs/"]), query="E4021", ranking="keyword"
+    )
+    assert [r["path"] for r in found] == ["docs/errors.md"]
+
+
+# --- 0.6.0 task A: index identity -------------------------------------------------------------
+
+
+def ident(**overrides):
+    fields = {"model": "toy", "base_url": "http://localhost:11434/v1", "chunk_chars": 1200} | overrides
+    return engine.IndexIdentity(**fields)
+
+
+def _long(path, lines=40):
+    return write(path, "\n".join(f"Line {n}: the nightly backup copies the database." for n in range(lines)))
+
+
+def test_index_id_ignores_url_spelling_but_not_settings():
+    same = [
+        "http://localhost:11434/v1",
+        "http://localhost:11434/v1/",
+        "HTTP://LocalHost:11434/v1",
+        "http://user:secret@localhost:11434/v1?key=x#frag",
+    ]
+    assert len({ident(base_url=url).id for url in same}) == 1
+    assert ident(base_url="https://example.com:443/v1").id == ident(base_url="https://example.com/v1").id
+    assert ident(base_url="http://example.com:80/v1").id == ident(base_url="http://example.com/v1").id
+    assert ident().id.startswith("toy@") and "secret" not in engine.normalize_base_url(same[3])
+    different = [
+        ident(base_url="http://localhost:11435/v1"),
+        ident(chunk_chars=400),
+        ident(model="other"),
+        ident(model_revision="2026-11"),
+    ]
+    assert len({ident().id} | {d.id for d in different}) == 5
+
+
+def test_chunk_size_change_rebuilds_and_keeps_the_other_partition(tmp_path, conn):
+    files = [_long(tmp_path / "long.md")]
+    big = engine.update_index(conn, tmp_path, ident(chunk_chars=3000), toy_embed, files)
+    small = engine.update_index(conn, tmp_path, ident(chunk_chars=400), toy_embed, files)
+    assert small["indexed_files"] == 1 and small["reused_files"] == 0
+    assert small["chunks"] > big["chunks"]
+    texts = [r[0] for r in conn.execute("SELECT text FROM chunks WHERE model = ?", (ident(chunk_chars=400).id,))]
+    assert texts and all(len(t) <= 400 for t in texts)
+    assert [p["index_id"] for p in engine.other_partitions(conn, tmp_path, ident(chunk_chars=400).id)] == [
+        ident(chunk_chars=3000).id
+    ]
+
+
+def test_same_model_name_on_another_endpoint_is_not_reused(tmp_path, conn):
+    files = [write(tmp_path / "a.md", "alpha"), write(tmp_path / "b.md", "beta")]
+    engine.update_index(conn, tmp_path, ident(), toy_embed, files)
+    embedder = CountingEmbedder()
+    stats = engine.update_index(conn, tmp_path, ident(base_url="http://gpu-box:11434/v1"), embedder, files)
+    assert stats["indexed_files"] == 2 and stats["reused_files"] == 0 and embedder.texts
+
+
+def test_changed_digest_rebuilds_and_an_unknown_digest_keeps_the_index(tmp_path, conn):
+    files = [write(tmp_path / "a.md", "alpha"), write(tmp_path / "b.md", "beta")]
+    engine.update_index(conn, tmp_path, ident(), toy_embed, files, digest="sha256:aaa")
+    same = engine.update_index(conn, tmp_path, ident(), toy_embed, files, digest="sha256:aaa")
+    unknown = engine.update_index(conn, tmp_path, ident(), toy_embed, files, digest=None)
+    assert same["reused_files"] == unknown["reused_files"] == 2 and same["rebuilt"] == unknown["rebuilt"] == 0
+    changed = engine.update_index(conn, tmp_path, ident(), toy_embed, files, digest="sha256:bbb")
+    assert changed["indexed_files"] == 2 and changed["rebuilt"] == 1
+    [partition] = [p for p in engine.index_overview(conn) if p["index_id"] == ident().id]
+    assert partition["digest"] == "sha256:bbb" and partition["chunks"] == 2
+
+
+def test_an_interrupted_index_resumes_without_duplicate_chunks(tmp_path, conn):
+    files = [write(tmp_path / f"{n}.md", f"note number {n}") for n in range(5)]
+    calls = []
+
+    def flaky(texts):
+        calls.append(texts)
+        if len(calls) > 2:
+            raise RuntimeError("embedding server went away")
+        return toy_embed(texts)
+
+    with pytest.raises(RuntimeError):
+        engine.update_index(conn, tmp_path, ident(), flaky, files)
+    stats = engine.update_index(conn, tmp_path, ident(), toy_embed, files)
+    assert stats["reused_files"] == 2 and stats["indexed_files"] == 3 and stats["chunks"] == 5
+    rows = conn.execute("SELECT path, start_line, end_line FROM chunks").fetchall()
+    assert len(rows) == len(set(rows)) == 5
+    assert conn.execute("SELECT COUNT(*) FROM chunks_fts").fetchone()[0] == 5
+
+
+def test_a_restart_reuses_unchanged_files(tmp_path):
+    db = tmp_path / "index.db"
+    root = tmp_path / "notes"
+    files = [write(root / "a.md", "alpha"), write(root / "b.md", "beta")]
+    first = sqlite3.connect(db)
+    engine.ensure_schema(first)
+    engine.update_index(first, root, ident(), toy_embed, files, digest="sha256:aaa")
+    first.close()
+
+    def must_not_embed(texts):
+        raise AssertionError(f"re-embedded {texts!r}")
+
+    again = sqlite3.connect(db)
+    engine.ensure_schema(again)
+    stats = engine.update_index(again, root, ident(), must_not_embed, files, digest="sha256:aaa")
+    assert stats["reused_files"] == 2 and stats["indexed_files"] == 0
+    again.close()
+
+
+def test_legacy_partition_text_is_removed_when_the_folder_is_first_indexed(tmp_path, conn):
+    one, two = tmp_path / "one", tmp_path / "two"
+    old_one = [write(one / "a.md", "legacy zebra text")]
+    old_two = [write(two / "a.md", "legacy zebra text")]
+    for root, files in ((one, old_one), (two, old_two)):
+        engine.update_index(conn, root, "nomic-embed-text", toy_embed, files)
+    conn.execute("DELETE FROM partitions")  # what a v0.5.0 index looks like: rows with no partition record
+    assert engine.index_overview(conn)[0]["legacy"]
+
+    stats = engine.update_index(conn, one, ident(), toy_embed, [write(one / "b.md", "fresh notes")])
+    assert stats["legacy_removed_files"] == 1
+    legacy = conn.execute("SELECT root FROM chunks WHERE model = 'nomic-embed-text'").fetchall()
+    assert legacy == [(str(two),)]  # the other folder is left alone until it is indexed
+    zebra = conn.execute("SELECT COUNT(*) FROM chunks_fts WHERE chunks_fts MATCH 'zebra'").fetchone()[0]
+    assert zebra == 1
+    assert {p["index_id"] for p in engine.index_overview(conn) if p["root"] == str(one)} == {ident().id}
+
+
+def test_has_partition(tmp_path, conn):
+    assert not engine.has_partition(conn, tmp_path, ident().id)
+    engine.update_index(conn, tmp_path, ident(), toy_embed, [write(tmp_path / "a.md", "alpha")])
+    assert engine.has_partition(conn, tmp_path, ident().id)
+
+
+def test_changes_since_index_counts_without_reading(tmp_path, conn):
+    files = [write(tmp_path / "a.md", "alpha"), write(tmp_path / "b.md", "beta")]
+    engine.update_index(conn, tmp_path, ident(), toy_embed, files)
+    write(tmp_path / "a.md", "alpha, edited")
+    write(tmp_path / "c.md", "new")
+    (tmp_path / "b.md").unlink()
+    files = list(engine.iter_files(tmp_path))
+    assert engine.changes_since_index(conn, tmp_path, ident().id, files) == 3
+
+
+# --- 0.6.0 task B: indexing scope, applied before any file is opened ------------------------------
+
+
+@pytest.fixture
+def opened(monkeypatch):
+    """Every path whose content hermes-scout opens: the binary sniff, the read and document extraction."""
+    from hermes_scout import documents
+
+    seen = []
+    for module, name in ((engine, "_is_text"), (engine, "read_file"), (documents, "extract_text")):
+        original = getattr(module, name)
+
+        def spy(path, *args, _original=original, **kwargs):
+            seen.append(Path(path).name)
+            return _original(path, *args, **kwargs)
+
+        monkeypatch.setattr(module, name, spy)
+    return seen
+
+
+def _scoped_folder(root):
+    write(root / "notes" / "plan.md", "the backup plan runs nightly")
+    write(root / "src" / "secret.py", "API_TOKEN = 'do-not-send-this'")
+    write(root / "src" / "keep.md", "kept notes")
+    return root
+
+
+def test_scope_is_applied_before_any_file_is_opened(tmp_path, conn, opened):
+    root = _scoped_folder(tmp_path)
+    embedder = CountingEmbedder()
+    files = list(engine.iter_files(root, scope=patterns.PathFilter(["*.md"])))
+    assert sorted(p.name for p in files) == ["keep.md", "plan.md"]
+    engine.update_index(conn, root, ident(), embedder, files)
+    assert "secret.py" not in opened and all("do-not-send-this" not in t for t in embedder.texts)
+    stored = conn.execute("SELECT path FROM files UNION SELECT path FROM chunks").fetchall()
+    assert ("src/secret.py",) not in stored
+
+
+def test_scope_folders_and_no_scope(tmp_path):
+    root = _scoped_folder(tmp_path)
+    assert [p.name for p in engine.iter_files(root, scope=patterns.PathFilter(["notes/"]))] == ["plan.md"]
+    assert len(list(engine.iter_files(root, scope=patterns.PathFilter([])))) == 3
+
+
+def test_narrowing_scope_removes_the_files_chunks_from_the_partition(tmp_path, conn):
+    root = _scoped_folder(tmp_path)
+    engine.update_index(conn, root, ident(), toy_embed, list(engine.iter_files(root)))
+    narrowed = engine.update_index(
+        conn, root, ident(), toy_embed, list(engine.iter_files(root, scope=patterns.PathFilter(["*.md"])))
+    )
+    assert narrowed["removed_files"] == 1 and narrowed["indexed_files"] == 0
+    rows = conn.execute("SELECT text FROM chunks").fetchall()
+    assert rows and all("do-not-send-this" not in text for (text,) in rows)
+    assert conn.execute("SELECT COUNT(*) FROM chunks_fts WHERE chunks_fts MATCH 'API_TOKEN'").fetchone()[0] == 0
+
+
+def test_a_scoped_first_index_removes_legacy_text_of_out_of_scope_files(tmp_path, conn):
+    root = _scoped_folder(tmp_path)
+    engine.update_index(conn, root, "nomic-embed-text", toy_embed, list(engine.iter_files(root)))
+    conn.execute("DELETE FROM partitions")  # a v0.5.0 index of the whole folder
+    files = list(engine.iter_files(root, scope=patterns.PathFilter(["*.md"])))
+    stats = engine.update_index(conn, root, ident(), toy_embed, files)
+    assert stats["legacy_removed_files"] == 3
+    assert conn.execute("SELECT COUNT(*) FROM chunks WHERE text LIKE '%do-not-send-this%'").fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM chunks_fts WHERE chunks_fts MATCH 'API_TOKEN'").fetchone()[0] == 0
+
+
+def test_all_filters_must_match():
+    both = patterns.all_of(patterns.PathFilter(["*.md"]), patterns.PathFilter(["notes/"]))
+    assert both.matches("notes/a.md") and not both.matches("src/a.md") and not both.matches("notes/a.py")
+    assert bool(both) and not patterns.all_of(patterns.PathFilter([]), None)
+    assert patterns.all_of(None, None).matches("anything")
+
+
+# --- 0.6.0 items folded into task B -------------------------------------------------------------
+
+
+def test_only_the_default_port_of_each_scheme_is_dropped_and_path_case_is_kept():
+    assert engine.normalize_base_url("http://host:443/v1") == "http://host:443/v1"
+    assert engine.normalize_base_url("https://host:80/v1") == "https://host:80/v1"
+    assert engine.normalize_base_url("HTTPS://Host:443/V1/Embed/") == "https://host/V1/Embed"
+    assert engine.normalize_base_url("http://HOST:80/Api") == "http://host/Api"
+
+
+# --- 0.6.0 items folded into task C -------------------------------------------------------------
+
+
+def test_the_sql_keyword_filter_selects_the_same_files_as_path_filter(tmp_path, conn):
+    paths = ["a.md", "A.MD", "docs/b.md", "docs/deep/c.md", "src/x.py", "src/deep/y.PY", "notes.txt", "docs/z.txt"]
+    files = [write(tmp_path / p, "zebra stripes") for p in paths]
+    engine.update_index(conn, tmp_path, ident(), toy_embed, files)
+    stored = {r[0] for r in conn.execute("SELECT path FROM files")}
+    assert stored == set(paths)
+    for pattern in [
+        "*.md",
+        "*.MD",
+        "docs/*",
+        "docs/**",
+        "docs/",
+        "**/*.py",
+        "src/**/*.PY",
+        "*",
+        "d*/b.md",
+        "?.md",
+        "./docs/",
+        "./*.md",
+        "docs\\*.md",
+        "src\\**\\*.PY",
+    ]:
+        wanted = {p for p in stored if patterns.PathFilter([pattern]).matches(p)}
+        found = engine.search(
+            conn, tmp_path, ident().id, None, 50, patterns.PathFilter([pattern]), query="zebra", ranking="keyword"
+        )
+        assert {r["path"] for r in found} == wanted, pattern
+
+
+def test_symlinks_inside_scope_are_never_followed(tmp_path, opened):
+    root, outside = tmp_path / "root", tmp_path / "outside"
+    write(outside / "secret.md", "outside the root")
+    write(root / "docs" / "plan.md", "inside")
+    write(root / "private" / "hidden.md", "outside the scope")
+    links = {
+        root / "docs" / "to-outside.md": outside / "secret.md",
+        root / "docs" / "to-private.md": root / "private" / "hidden.md",
+        root / "docs" / "outside-dir": outside,
+        root / "docs" / "private-dir": root / "private",
+    }
+    for link, target in links.items():
+        try:
+            link.symlink_to(target, target_is_directory=target.is_dir())
+        except OSError:
+            pytest.skip("this system cannot create symlinks")
+    found = [p.relative_to(root).as_posix() for p in engine.iter_files(root, scope=patterns.PathFilter(["docs/"]))]
+    assert found == ["docs/plan.md"]
+    assert set(opened) <= {"plan.md"}
+
+
+# --- 0.6.0 scope policy, on-disk removal and pattern spellings -----------------------------------
+
+
+def test_clear_removes_the_text_from_the_database_file(tmp_path):
+    db = tmp_path / "index.db"
+    root, other = tmp_path / "f", tmp_path / "g"
+    write(root / "s.py", "TOKEN = 'zqsecretvalue4417'")
+    write(other / "x.md", "another folder keeps the keyword index in use")
+    conn = sqlite3.connect(db)
+    engine.ensure_schema(conn)
+    engine.update_index(conn, other, ident(), toy_embed, list(engine.iter_files(other)))
+    engine.update_index(conn, root, ident(), toy_embed, list(engine.iter_files(root)))
+    assert b"zqsecretvalue4417" in db.read_bytes()
+    engine.clear_index(conn, root)
+    conn.close()
+    assert b"zqsecretvalue4417" not in db.read_bytes()
+
+
+def test_narrowing_is_a_logical_delete_until_clear(tmp_path):
+    db = tmp_path / "index.db"
+    root = _scoped_folder(tmp_path / "root")
+    conn = sqlite3.connect(db)
+    engine.ensure_schema(conn)
+    engine.update_index(conn, root, ident(), toy_embed, list(engine.iter_files(root)))
+    engine.update_index(
+        conn, root, ident(), toy_embed, list(engine.iter_files(root, scope=patterns.PathFilter(["*.md"])))
+    )
+    searchable = conn.execute("SELECT COUNT(*) FROM chunks WHERE text LIKE '%do-not-send-this%'").fetchone()[0]
+    keyword = conn.execute("SELECT COUNT(*) FROM chunks_fts WHERE chunks_fts MATCH 'API_TOKEN'").fetchone()[0]
+    assert searchable == keyword == 0  # gone from the searchable index (the bytes may remain until clear)
+    engine.clear_index(conn, root)
+    conn.close()
+    assert b"do-not-send-this" not in db.read_bytes()
+
+
+def test_the_stored_scope_is_per_folder_and_survives_clear(tmp_path, conn):
+    one, two = tmp_path / "one", tmp_path / "two"
+    assert engine.stored_scope(conn, one) == []
+    engine.set_stored_scope(conn, one, ["*.md", "docs/"])
+    assert engine.stored_scope(conn, one) == ["*.md", "docs/"] and engine.stored_scope(conn, two) == []
+    assert engine.stored_scopes(conn) == {str(one): ["*.md", "docs/"]}
+    engine.clear_index(conn, one)
+    assert engine.stored_scope(conn, one) == ["*.md", "docs/"]  # a privacy policy, not index content
+    engine.set_stored_scope(conn, one, [])
+    assert engine.stored_scopes(conn) == {}
+
+
+@pytest.mark.parametrize(
+    ("pattern", "path", "expected"),
+    [
+        ("./docs/", "docs/a.md", True),
+        ("./*.md", "a.md", True),
+        ("./*.md", "docs/a.md", True),
+        ("docs\\*.md", "docs/a.md", True),
+        ("docs\\**\\*.md", "docs/deep/a.md", True),
+        (".\\docs\\", "docs/deep/a.md", True),
+        ("./docs/", "src/a.md", False),
+    ],
+)
+def test_leading_dot_slash_and_windows_separators_mean_the_same_pattern(pattern, path, expected):
+    assert patterns.PathFilter([pattern]).matches(path) is expected
+
+
+def test_symlinks_are_never_stored_or_sent(tmp_path, conn):
+    root, outside = tmp_path / "root", tmp_path / "outside"
+    write(outside / "secret.md", "zq-outside-root-text")
+    write(root / "docs" / "plan.md", "inside")
+    write(root / "private" / "hidden.md", "zq-outside-scope-text")
+    try:
+        (root / "docs" / "a.md").symlink_to(outside / "secret.md")
+        (root / "docs" / "b.md").symlink_to(root / "private" / "hidden.md")
+        (root / "docs" / "c").symlink_to(outside, target_is_directory=True)
+    except OSError:
+        pytest.skip("this system cannot create symlinks")
+    embedder = CountingEmbedder()
+    files = list(engine.iter_files(root, scope=patterns.PathFilter(["docs/"])))
+    engine.update_index(conn, root, ident(), embedder, files)
+    stored = " ".join(r[0] for r in conn.execute("SELECT text FROM chunks"))
+    assert "zq-outside" not in stored and all("zq-outside" not in t for t in embedder.texts)
+    assert [r[0] for r in conn.execute("SELECT path FROM files")] == ["docs/plan.md"]
+
+
+def test_the_stored_scope_records_who_set_it(tmp_path, conn):
+    engine.set_stored_scope(conn, tmp_path, ["*.md"], source="plugin")
+    assert engine.scope_record(conn, tmp_path) == (["*.md"], "plugin")
+    engine.set_stored_scope(conn, tmp_path, ["*.py"])
+    assert engine.scope_record(conn, tmp_path) == (["*.py"], "cli")
+    engine.set_stored_scope(conn, tmp_path, [])
+    assert engine.scope_record(conn, tmp_path) is None

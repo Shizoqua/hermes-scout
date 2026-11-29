@@ -7,11 +7,15 @@ has no network or Hermes dependency and is tested on its own.
 from __future__ import annotations
 
 import array
+import hashlib
+import json
 import math
 import os
 import re
 import sqlite3
+import urllib.parse
 from collections.abc import Callable, Iterator
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -91,7 +95,52 @@ CREATE TABLE IF NOT EXISTS chunks (
     text TEXT NOT NULL, vec BLOB NOT NULL, norm REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS chunks_by_file ON chunks (root, model, path);
+CREATE TABLE IF NOT EXISTS scopes (root TEXT PRIMARY KEY, globs TEXT NOT NULL, source TEXT NOT NULL DEFAULT 'cli');
+CREATE TABLE IF NOT EXISTS partitions (
+    root TEXT NOT NULL, index_id TEXT NOT NULL, model TEXT NOT NULL, base_url TEXT NOT NULL,
+    chunk_chars INTEGER NOT NULL, chunker_version INTEGER NOT NULL, model_revision TEXT,
+    model_digest TEXT,
+    PRIMARY KEY (root, index_id)
+);
 """
+
+# Bump when chunk_text or with_locations changes what is stored, so existing indexes are rebuilt.
+CHUNKER_VERSION = 1
+
+
+def normalize_base_url(url: str) -> str:
+    """``url`` in one spelling: scheme and host lower-cased; credentials, query, fragment, trailing
+    slashes and the default port (80 for http, 443 for https) removed. Unparseable ports are dropped."""
+    parts = urllib.parse.urlsplit(url.strip())
+    scheme = parts.scheme.lower()
+    host = (parts.hostname or "").lower()
+    if ":" in host:
+        host = f"[{host}]"  # IPv6
+    try:
+        port = parts.port
+    except ValueError:
+        port = None
+    if port is not None and (scheme, port) not in (("http", 80), ("https", 443)):
+        host = f"{host}:{port}"
+    return urllib.parse.urlunsplit((scheme, host, parts.path.rstrip("/"), "", ""))
+
+
+@dataclass(frozen=True)
+class IndexIdentity:
+    """Everything, known without the network, that decides what an index partition holds. Two runs
+    share a partition only when all of it matches; anything else gets a partition of its own."""
+
+    model: str
+    base_url: str
+    chunk_chars: int
+    model_revision: str | None = None
+
+    @property
+    def id(self) -> str:
+        """``<model>@<12 hex digits>``: readable, and different whenever any setting differs."""
+        key = [self.model, normalize_base_url(self.base_url), self.chunk_chars, CHUNKER_VERSION, self.model_revision]
+        digest = hashlib.sha256(json.dumps(key).encode("utf-8")).hexdigest()[:12]
+        return f"{self.model}@{digest}"
 
 
 # Keyword index for hybrid search: SQLite's built-in full-text search, keyed by the chunk's rowid.
@@ -114,6 +163,8 @@ _WORD = re.compile(r"\w+", re.UNICODE)
 
 def ensure_schema(conn: sqlite3.Connection) -> None:
     conn.executescript(_SCHEMA)
+    if "source" not in {row[1] for row in conn.execute("PRAGMA table_info(scopes)")}:
+        conn.execute("ALTER TABLE scopes ADD COLUMN source TEXT NOT NULL DEFAULT 'cli'")  # a pre-release index
     try:
         with conn:
             conn.execute(
@@ -136,18 +187,99 @@ def has_keyword_index(conn: sqlite3.Connection) -> bool:
 
 
 def index_overview(conn: sqlite3.Connection) -> list[dict[str, Any]]:
-    """One entry per indexed folder and embedding model: file and chunk counts, largest first."""
+    """One entry per index partition (folder and settings): file and chunk counts, largest first.
+    ``legacy`` marks a partition from before 0.6.0, which has no settings record; it is deleted the
+    next time its folder is indexed."""
     rows = conn.execute(
         "SELECT f.root, f.model, COUNT(*),"
-        " (SELECT COUNT(*) FROM chunks c WHERE c.root = f.root AND c.model = f.model)"
-        " FROM files f GROUP BY f.root, f.model ORDER BY 4 DESC, 1"
+        " (SELECT COUNT(*) FROM chunks c WHERE c.root = f.root AND c.model = f.model),"
+        " p.model, p.chunk_chars, p.model_revision, p.model_digest, p.index_id IS NULL"
+        " FROM files f LEFT JOIN partitions p ON p.root = f.root AND p.index_id = f.model"
+        " GROUP BY f.root, f.model ORDER BY 4 DESC, 1"
     ).fetchall()
-    return [{"root": root, "model": model, "files": files, "chunks": chunks} for root, model, files, chunks in rows]
+    return [
+        {
+            "root": root,
+            "index_id": index_id,
+            "model": model or index_id,
+            "files": files,
+            "chunks": chunks,
+            "chunk_chars": chunk_chars,
+            "model_revision": revision,
+            "digest": digest,
+            "legacy": bool(legacy),
+        }
+        for root, index_id, files, chunks, model, chunk_chars, revision, digest, legacy in rows
+    ]
+
+
+def other_partitions(conn: sqlite3.Connection, root: Path | None, current_id: str) -> list[dict[str, Any]]:
+    """Partitions (of ``root``, or of every folder when ``root`` is None) that ``current_id`` does not
+    use. They keep their text until the folder is cleared; legacy ones go when the folder is next indexed."""
+    return [p for p in index_overview(conn) if p["index_id"] != current_id and (root is None or p["root"] == str(root))]
+
+
+SCOPE_SOURCES = {"cli": "set by hermes-scout index --scope", "plugin": "set by the plugin's scope setting"}
+
+
+def stored_scope(conn: sqlite3.Connection, root: Path) -> list[str]:
+    """The folder's stored indexing scope; empty means every eligible file. It is the one policy that
+    decides what is indexed (see ``scope_record`` for who set it); a search's own scope only narrows
+    its results."""
+    record = scope_record(conn, root)
+    return record[0] if record else []
+
+
+def scope_record(conn: sqlite3.Connection, root: Path) -> tuple[list[str], str] | None:
+    """The folder's stored scope and who set it: ``"cli"`` (``index --scope``) or ``"plugin"`` (the
+    plugin's ``scope`` setting); ``None`` when there is none."""
+    row = conn.execute("SELECT globs, source FROM scopes WHERE root = ?", (str(root),)).fetchone()
+    return ([str(g) for g in json.loads(row[0])], str(row[1])) if row else None
+
+
+def set_stored_scope(conn: sqlite3.Connection, root: Path, globs: list[str], source: str = "cli") -> None:
+    """Replace the folder's stored scope, recording who set it; an empty list removes it. The next
+    index run applies it."""
+    if source not in SCOPE_SOURCES:
+        raise ValueError(f"source must be one of {', '.join(SCOPE_SOURCES)}")
+    with conn:
+        if globs:
+            conn.execute(
+                "INSERT OR REPLACE INTO scopes (root, globs, source) VALUES (?, ?, ?)",
+                (str(root), json.dumps(globs), source),
+            )
+        else:
+            conn.execute("DELETE FROM scopes WHERE root = ?", (str(root),))
+
+
+def scope_records(conn: sqlite3.Connection) -> dict[str, tuple[list[str], str]]:
+    """Every folder's stored scope and who set it."""
+    return {
+        str(root): ([str(g) for g in json.loads(globs)], str(source))
+        for root, globs, source in conn.execute("SELECT root, globs, source FROM scopes")
+    }
+
+
+def stored_scopes(conn: sqlite3.Connection) -> dict[str, list[str]]:
+    """Every folder's stored scope."""
+    return {
+        str(root): [str(g) for g in json.loads(globs)] for root, globs in conn.execute("SELECT root, globs FROM scopes")
+    }
+
+
+def has_partition(conn: sqlite3.Connection, root: Path, index_id: str) -> bool:
+    """True when ``root`` has been indexed with exactly these settings (``IndexIdentity.id``)."""
+    row = conn.execute("SELECT 1 FROM partitions WHERE root = ? AND index_id = ?", (str(root), index_id)).fetchone()
+    return row is not None
 
 
 def clear_index(conn: sqlite3.Connection, root: Path | None = None) -> int:
     """Forget the index of ``root`` (every model), or of every folder when ``root`` is None.
-    Returns the number of files forgotten. The next search of a folder indexes it again."""
+    Returns the number of files forgotten. The next search of a folder indexes it again.
+
+    The text is removed from the database file too: the keyword index is merged (FTS5 ``optimize``,
+    which drops deleted entries from its segments) and the file is rebuilt with VACUUM. A stored
+    scope is kept: it is a policy, not indexed content."""
     where, params = ("WHERE root = ?", (str(root),)) if root is not None else ("", ())
     with conn:
         forgotten = conn.execute(f"SELECT COUNT(*) FROM files {where}", params).fetchone()[0]
@@ -155,18 +287,116 @@ def clear_index(conn: sqlite3.Connection, root: Path | None = None) -> int:
             conn.execute(f"DELETE FROM {_FTS_TABLE} WHERE rowid IN (SELECT rowid FROM chunks {where})", params)
         conn.execute(f"DELETE FROM chunks {where}", params)
         conn.execute(f"DELETE FROM files {where}", params)
+        conn.execute(f"DELETE FROM partitions {where}", params)
+        if has_keyword_index(conn):
+            conn.execute(f"INSERT INTO {_FTS_TABLE} ({_FTS_TABLE}) VALUES ('optimize')")
     conn.execute("VACUUM")
     ensure_schema(conn)  # VACUUM may renumber chunk rowids; this re-aligns the keyword index
     return int(forgotten)
 
 
-def _delete_chunks(conn: sqlite3.Connection, key: str, model: str, rel: str, fts: bool) -> None:
+def _delete_chunks(conn: sqlite3.Connection, key: str, index_id: str, rel: str, fts: bool) -> None:
     where = "root = ? AND model = ? AND path = ?"
     if fts:
         conn.execute(
-            f"DELETE FROM {_FTS_TABLE} WHERE rowid IN (SELECT rowid FROM chunks WHERE {where})", (key, model, rel)
+            f"DELETE FROM {_FTS_TABLE} WHERE rowid IN (SELECT rowid FROM chunks WHERE {where})", (key, index_id, rel)
         )
-    conn.execute(f"DELETE FROM chunks WHERE {where}", (key, model, rel))
+    conn.execute(f"DELETE FROM chunks WHERE {where}", (key, index_id, rel))
+
+
+def _delete_partition_rows(conn: sqlite3.Connection, where: str, params: tuple[str, ...], fts: bool) -> int:
+    """Delete the chunks, keyword rows and file records matching ``where``; the number of files."""
+    files = int(conn.execute(f"SELECT COUNT(*) FROM files WHERE {where}", params).fetchone()[0])
+    if fts:
+        conn.execute(f"DELETE FROM {_FTS_TABLE} WHERE rowid IN (SELECT rowid FROM chunks WHERE {where})", params)
+    conn.execute(f"DELETE FROM chunks WHERE {where}", params)
+    conn.execute(f"DELETE FROM files WHERE {where}", params)
+    return files
+
+
+def open_partition(
+    conn: sqlite3.Connection,
+    root: Path,
+    identity: IndexIdentity,
+    digest: str | None = None,
+) -> dict[str, Any]:
+    """Get ``root``'s partition for ``identity`` ready to index, in one transaction:
+
+    * delete the folder's legacy (pre-0.6.0) rows, which have no settings record;
+    * empty the partition when the server reports a model ``digest`` different from the one it was
+      built with, or when it was built with another chunker or chunk size;
+    * record the settings and the digest (an unknown digest keeps the stored one).
+
+    Returns what happened, for the caller to report."""
+    key, fts = str(root), has_keyword_index(conn)
+    legacy_where = "root = ? AND model NOT IN (SELECT index_id FROM partitions WHERE root = ?)"
+    with conn:
+        legacy = _delete_partition_rows(conn, legacy_where, (key, key), fts)
+        row = conn.execute(
+            "SELECT model_digest, chunk_chars, chunker_version FROM partitions WHERE root = ? AND index_id = ?",
+            (key, identity.id),
+        ).fetchone()
+        previous = row[0] if row else None
+        reason = None
+        if row and digest and previous and digest != previous:
+            reason = "model digest changed"
+        elif row and (row[1], row[2]) != (identity.chunk_chars, CHUNKER_VERSION):
+            reason = "chunk settings changed"
+        if reason:
+            _delete_partition_rows(conn, "root = ? AND model = ?", (key, identity.id), fts)
+        conn.execute(
+            "INSERT OR REPLACE INTO partitions (root, index_id, model, base_url, chunk_chars, chunker_version,"
+            " model_revision, model_digest) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                key,
+                identity.id,
+                identity.model,
+                normalize_base_url(identity.base_url),
+                identity.chunk_chars,
+                CHUNKER_VERSION,
+                identity.model_revision,
+                digest or previous,
+            ),
+        )
+    return {"legacy_removed_files": legacy, "rebuild_reason": reason, "previous_digest": previous, "digest": digest}
+
+
+def stats_without_refresh(conn: sqlite3.Connection, root: Path, index_id: str, files: list[Path]) -> dict[str, Any]:
+    """What a search reports when it uses the stored partition as it is, without refreshing it."""
+    chunks = conn.execute("SELECT COUNT(*) FROM chunks WHERE root = ? AND model = ?", (str(root), index_id)).fetchone()
+    return {"refreshed": 0, "changed_files": changes_since_index(conn, root, index_id, files), "chunks": chunks[0]}
+
+
+def stale_note(changed: int) -> str | None:
+    """A note for a search that used the stored index although ``changed`` files differ from it."""
+    if not changed:
+        return None
+    files = "1 file changed" if changed == 1 else f"{changed} files changed"
+    return (
+        f"{files} since the folder was last indexed; keyword search used the stored index without "
+        "contacting the embeddings server. Any other search, or an index refresh, brings it up to date."
+    )
+
+
+def changes_since_index(conn: sqlite3.Connection, root: Path, index_id: str, files: list[Path]) -> int:
+    """How many of ``files`` are new or changed, plus indexed files now gone, compared with the
+    stored partition. Only file metadata is read; nothing is opened or embedded."""
+    known = {
+        row[0]: (row[1], row[2])
+        for row in conn.execute(
+            "SELECT path, mtime_ns, size FROM files WHERE root = ? AND model = ?", (str(root), index_id)
+        )
+    }
+    changed = 0
+    for path in files:
+        rel = path.relative_to(root).as_posix()
+        try:
+            st = path.stat()
+        except OSError:
+            continue
+        if known.pop(rel, None) != (st.st_mtime_ns, st.st_size):
+            changed += 1
+    return changed + len(known)
 
 
 def chunk_text(text: str, max_chars: int = 1200, overlap_lines: int = 2) -> list[tuple[int, int, str]]:
@@ -258,6 +488,7 @@ def iter_files(
     is_blocked: BlockCheck | None = None,
     respect_gitignore: bool = True,
     read_documents: bool = True,
+    scope: patterns.PathFilter | None = None,
 ) -> Iterator[Path]:
     """Text files under ``root`` worth indexing, in a stable order, at most ``max_files``. With
     ``read_documents``, documents (``documents.DOCUMENT_EXTENSIONS``: PDF, Word, Excel, PowerPoint and
@@ -266,6 +497,10 @@ def iter_files(
     Hidden entries (dot-names), dependency/build folders, symlinks, binary and oversized files and
     any path ``is_blocked`` refuses are skipped, and so is anything a ``.gitignore`` file in the
     folder tree ignores (unless ``respect_gitignore`` is false).
+
+    ``scope`` (globs relative to ``root``) limits what is indexed at all. It is checked on the path
+    alone, before a file is opened, sniffed or measured, so a file outside it is never read, stored
+    or sent to the embeddings server.
     """
     count = 0
     rules_by_dir: dict[str, list[patterns.Rule]] = {str(root): []}
@@ -289,6 +524,8 @@ def iter_files(
             if name.startswith(".") or not (is_document or suffix in extensions) or path.is_symlink():
                 continue
             if patterns.is_ignored(rules, prefix + name, False):
+                continue
+            if scope and not scope.matches(prefix + name):
                 continue
             try:
                 if is_document:
@@ -325,21 +562,40 @@ def _embed_all(embedder: Embedder, texts: list[str], batch_size: int) -> list[li
 def update_index(
     conn: sqlite3.Connection,
     root: Path,
-    model: str,
+    identity: IndexIdentity | str,
     embedder: Embedder,
     files: list[Path],
     *,
     max_chars: int = 1200,
     batch_size: int = 32,
-) -> dict[str, int]:
-    """Bring the ``(root, model)`` index in line with ``files``: embed new or changed files, keep
-    unchanged ones, drop files that are gone. Returns counts for the caller to report."""
+    digest: str | None = None,
+) -> dict[str, Any]:
+    """Bring ``root``'s partition for ``identity`` in line with ``files``: embed new or changed files,
+    keep unchanged ones, drop files that are gone. Returns counts for the caller to report.
+
+    ``identity`` is normally an ``IndexIdentity`` (its chunk size wins over ``max_chars``). A plain
+    string is a partition id chosen by the caller, chunked at ``max_chars``: for scripts and tests.
+    ``digest`` is the model digest the server reported, if any (see ``open_partition``)."""
+    if isinstance(identity, str):
+        identity = _RawIdentity(identity, "", max_chars)
+    model = identity.id
+    opened = open_partition(conn, root, identity, digest)
+    max_chars = identity.chunk_chars
     key = str(root)
     known = {
         row[0]: (row[1], row[2])
         for row in conn.execute("SELECT path, mtime_ns, size FROM files WHERE root = ? AND model = ?", (key, model))
     }
-    stats = {"indexed_files": 0, "reused_files": 0, "removed_files": 0}
+    stats: dict[str, Any] = {
+        "indexed_files": 0,
+        "reused_files": 0,
+        "removed_files": 0,
+        "rebuilt": int(opened["rebuild_reason"] is not None),
+        "legacy_removed_files": opened["legacy_removed_files"],
+        "digest_checked": int(digest is not None),
+    }
+    if opened["rebuild_reason"]:
+        stats["rebuild_reason"] = opened["rebuild_reason"]
     fts = has_keyword_index(conn)
     seen: set[str] = set()
     for path in files:
@@ -390,13 +646,22 @@ def update_index(
     return stats
 
 
+@dataclass(frozen=True)
+class _RawIdentity(IndexIdentity):
+    """An ``IndexIdentity`` whose id is the given string itself (``update_index`` with a str)."""
+
+    @property
+    def id(self) -> str:
+        return self.model
+
+
 Row = tuple[int, str, int, int, str]  # rowid, path, start line, end line, text
 
 
 def _vector_scores(
     conn: sqlite3.Connection,
     root: Path,
-    model: str,
+    index_id: str,
     query_vector: list[float],
     path_filter: patterns.PathFilter | None,
     exclude_path: str | None = None,
@@ -408,7 +673,7 @@ def _vector_scores(
     scored: list[tuple[float, Row]] = []
     for rowid, path, start, end, text, blob, norm in conn.execute(
         "SELECT rowid, path, start_line, end_line, text, vec, norm FROM chunks WHERE root = ? AND model = ?",
-        (str(root), model),
+        (str(root), index_id),
     ):
         if norm == 0 or path == exclude_path or (path_filter and not path_filter.matches(path)):
             continue
@@ -453,25 +718,24 @@ def looks_like_code(query: str) -> bool:
 
 
 def _keyword_ranking(
-    conn: sqlite3.Connection, root: Path, model: str, query: str, path_filter: patterns.PathFilter | None
+    conn: sqlite3.Connection, root: Path, index_id: str, query: str, path_filter: patterns.PathFilter | None
 ) -> list[tuple[float, Row]]:
-    """Chunks matching ``query``'s words with their BM25 relevance (higher is better), best first."""
+    """Chunks matching ``query``'s words with their BM25 relevance (higher is better), best first, at
+    most ``_KEYWORD_CANDIDATES``. ``path_filter`` is applied inside the query, before the limit, so
+    stronger matches outside it cannot crowd out the matches inside it."""
     match = keyword_query(query)
     if not match or not has_keyword_index(conn):
         return []
+    where = f"{_FTS_TABLE} MATCH ? AND c.root = ? AND c.model = ?"
+    if path_filter:
+        conn.create_function("scout_path_matches", 1, path_filter.matches, deterministic=True)
+        where += " AND scout_path_matches(c.path)"
     rows = conn.execute(
         f"SELECT -bm25({_FTS_TABLE}), c.rowid, c.path, c.start_line, c.end_line, c.text FROM {_FTS_TABLE} f"
-        " JOIN chunks c ON c.rowid = f.rowid"
-        f" WHERE {_FTS_TABLE} MATCH ? AND c.root = ? AND c.model = ?"
-        f" ORDER BY bm25({_FTS_TABLE}) LIMIT ?",
-        (match, str(root), model, _KEYWORD_CANDIDATES * 5),
+        f" JOIN chunks c ON c.rowid = f.rowid WHERE {where} ORDER BY bm25({_FTS_TABLE}) LIMIT ?",
+        (match, str(root), index_id, _KEYWORD_CANDIDATES),
     )
-    ranked: list[tuple[float, Row]] = [
-        (float(score), (rowid, path, start, end, text))
-        for score, rowid, path, start, end, text in rows
-        if not (path_filter and not path_filter.matches(path))
-    ]
-    return ranked[:_KEYWORD_CANDIDATES]
+    return [(float(score), (rowid, path, start, end, text)) for score, rowid, path, start, end, text in rows]
 
 
 def _result(row: Row, score: float | None) -> dict[str, Any]:
@@ -492,7 +756,7 @@ def effective_ranking(conn: sqlite3.Connection, ranking: str) -> tuple[str, str 
 def search(
     conn: sqlite3.Connection,
     root: Path,
-    model: str,
+    index_id: str,
     query_vector: list[float] | None,
     top_k: int = 5,
     path_filter: patterns.PathFilter | None = None,
@@ -513,12 +777,12 @@ def search(
     if top_k < 1:
         return []
     vector = (
-        _vector_scores(conn, root, model, query_vector, path_filter) if query_vector and ranking != "keyword" else []
+        _vector_scores(conn, root, index_id, query_vector, path_filter) if query_vector and ranking != "keyword" else []
     )
     cosine = {row[0]: score for score, row in vector}
     if ranking == "semantic" or (ranking == "hybrid" and not looks_like_code(query)):
         return [_result(row, score) for score, row in vector[:top_k]]
-    keyword = _keyword_ranking(conn, root, model, query, path_filter)
+    keyword = _keyword_ranking(conn, root, index_id, query, path_filter)
     if ranking == "keyword":
         return [_result(row, cosine.get(row[0])) for _, row in keyword[:top_k]]
     rows = {row[0]: row for _, row in keyword} | {row[0]: row for _, row in vector}
@@ -544,7 +808,7 @@ def fuse_scores(meaning: list[tuple[float, int]], keyword: list[tuple[float, int
 
 
 def file_vector(
-    conn: sqlite3.Connection, root: Path, model: str, rel_path: str, lines: tuple[int, int] | None = None
+    conn: sqlite3.Connection, root: Path, index_id: str, rel_path: str, lines: tuple[int, int] | None = None
 ) -> list[float] | None:
     """The mean direction of a file's indexed chunks (only those overlapping ``lines`` when given),
     or ``None`` when the file, or that part of it, is not in the index."""
@@ -552,7 +816,7 @@ def file_vector(
     count = 0
     for start, end, blob, norm in conn.execute(
         "SELECT start_line, end_line, vec, norm FROM chunks WHERE root = ? AND model = ? AND path = ?",
-        (str(root), model, rel_path),
+        (str(root), index_id, rel_path),
     ):
         if norm == 0 or (lines and (end < lines[0] or start > lines[1])):
             continue
@@ -571,7 +835,7 @@ def file_vector(
 def similar(
     conn: sqlite3.Connection,
     root: Path,
-    model: str,
+    index_id: str,
     vector: list[float],
     top_k: int = 5,
     path_filter: patterns.PathFilter | None = None,
@@ -584,7 +848,7 @@ def similar(
         return []
     results: list[dict[str, Any]] = []
     seen: set[str] = set()
-    for score, row in _vector_scores(conn, root, model, vector, path_filter, exclude_path):
+    for score, row in _vector_scores(conn, root, index_id, vector, path_filter, exclude_path):
         if row[1] in seen:
             continue
         seen.add(row[1])

@@ -4,7 +4,7 @@ build-backend = "flit_core.buildapi"
 
 [project]
 name = "hermes-scout"
-version = "0.5.0"
+version = "0.6.0"
 description = "Search local files by meaning with embeddings from any OpenAI-compatible server. A Hermes Agent plugin and a standalone CLI."
 readme = "README.md"
 license = "MIT"
@@ -40,7 +40,8 @@ hermes-scout = "hermes_scout.cli:main"
 hermes-scout = "hermes_scout"
 
 [tool.flit.sdist]
-include = ["tests/", "CHANGELOG.md"]
+# Everything the tests read, so they run from the unpacked sdist (checked by tests/test_packaging.py).
+include = ["tests/", "scripts/benchmark.py", "benchmarks/", "CHANGELOG.md", "CITATION.cff"]
 exclude = ["docs/", ".github/"]
 
 [tool.pytest.ini_options]
@@ -50,7 +51,7 @@ addopts = "-p no:cacheprovider"
 [tool.mypy]
 python_version = "3.11"
 strict = true
-files = ["hermes_scout", "scripts/benchmark.py"]
+files = ["hermes_scout", "scripts/benchmark.py", "scripts/check_install.py"]
 
 [[tool.mypy.overrides]]
 # Hermes's own modules, imported lazily inside the plugin; not installed when type checking.

@@ -5,11 +5,14 @@ authors:
   - family-names: Shittu
     given-names: Lanre
 abstract: >-
-  A Hermes Agent plugin and command line tool that searches local text files by meaning. Files are split into
-  overlapping line-aligned chunks, embedded through any OpenAI-compatible embeddings endpoint
-  and ranked by cosine similarity, with an incremental SQLite index.
-version: 0.5.0
-date-released: 2026-11-24
+  A Hermes Agent plugin and command line tool that searches local files (text, code, PDF, Office and
+  OpenDocument) by meaning and by keywords. Files are split into overlapping line-aligned chunks and
+  embedded through any OpenAI-compatible embeddings endpoint into an incremental SQLite index.
+  Questions in words are ranked by the cosine similarity of their embeddings; queries made only of
+  code-like names are ranked by a weighted fusion of that similarity with SQLite full-text (BM25)
+  scores.
+version: 0.6.0
+date-released: 2026-11-29
 license: MIT
 repository-code: "https://github.com/Shizoqua/hermes-scout"
 url: "https://shizoqua.github.io/hermes-scout/"

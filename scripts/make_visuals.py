@@ -215,11 +215,12 @@ def architecture() -> str:
         f'<div style="display:flex;gap:24px;align-items:center;height:100%">{glyph("db", "#fbbf24", 84)}'
         '<div style="width:230px"><div style="font-size:30px;font-weight:800;color:#fbbf24;letter-spacing:1px">'
         'SQLITE INDEX</div><div class="mono" style="font-size:19px;color:#d4d4d8;margin-top:10px">SQLite + FTS5</div>'
-        '<div style="font-size:16px;color:#a1a1aa;margin-top:6px">one file per folder and model</div></div>'
+        '<div style="font-size:16px;color:#a1a1aa;margin-top:6px">'
+        "one file, a partition per folder and settings</div></div>"
         '<div style="border-left:1.5px solid #78350f;padding-left:28px;height:150px;display:flex;flex-direction:column;'
         f'justify-content:center"><div class="feat">{glyph("shield", "#fbbf24", 26)}Stays on your machine</div>'
         f'<div class="feat">{glyph("search", "#fbbf24", 26)}Meaning and keywords</div>'
-        f'<div class="feat">{glyph("layers", "#fbbf24", 26)}Models never mixed</div></div></div>{code}</div>'
+        f'<div class="feat">{glyph("layers", "#fbbf24", 26)}Settings never mixed</div></div></div>{code}</div>'
     )
     tools = (
         f'<div style="position:absolute;left:20px;top:690px;width:240px;text-align:center">'
@@ -295,7 +296,8 @@ def problem() -> str:
                 '<span class="tag bad">MISSED</span>',
             ),
         ],
-        "The right file shares no words with the question, so it is not found at all.",
+        "None of the question's words left after filler-word removal appear in the right file, "
+        "so it is not found at all.",
         "Real output of hermes-scout search --ranking keyword on the benchmark project.",
     )
 

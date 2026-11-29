@@ -77,6 +77,7 @@ hermes-scout clear --all       # forget every index
 |---|---|---|
 | `--base-url` | `SCOUT_BASE_URL` | `http://localhost:11434/v1` |
 | `--model` | `SCOUT_MODEL` | `nomic-embed-text` |
+| `--model-revision` | `SCOUT_MODEL_REVISION` | not set; see [When the index is rebuilt](configuration.md#when-the-index-is-rebuilt) |
 | (none) | `SCOUT_API_KEY` | not set |
 | `--index` | (none) | `~/.cache/hermes-scout/index.db` (`%LOCALAPPDATA%` on Windows) |
 | `--chunk-chars` | (none) | `1200` |
@@ -84,7 +85,11 @@ hermes-scout clear --all       # forget every index
 | `--max-file-kb` | (none) | `1000` |
 | `--no-gitignore` | (none) | off: files `.gitignore` ignores are skipped |
 | `--no-documents` | (none) | off: PDF, Word, Excel, PowerPoint and OpenDocument files are indexed |
-| `-g`, `--glob` | (none) | every indexed file |
+| `--scope` on `index` | (none) | sets the folder's stored scope: only matching files are indexed from now on; `--clear-scope` removes it. See [the stored scope](configuration.md#what-is-indexed-the-stored-scope) |
+| `--scope` on `search`, `similar` | (none) | narrows that command's results only, within the stored scope; never changes the index |
+| `-g`, `--glob` | (none) | every indexed file; filters results only |
+
+Scope and glob patterns are case-sensitive on every operating system: `*.md` does not match `NOTES.MD`.
 | `--ranking` (search) | (none) | `hybrid` |
 
 Exit codes: `0` success, `1` the embeddings server failed (or, for `doctor`, a check failed), `2` a

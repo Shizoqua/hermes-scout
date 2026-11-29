@@ -6,6 +6,88 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-11-29
+
+**Upgrading:** each folder is embedded once more the first time 0.6.0 indexes it. Indexes made by
+earlier versions are removed from the searchable index at that moment, because they do not record
+the settings they were built with; run `clear` to remove their text from the index file as well.
+
+### Fixed
+
+- An index is no longer reused after a setting that changes its content. Each folder's index is now
+  stored per model name, embeddings server address, chunk size, chunker version and the new
+  `model_revision`. Before, changing `chunk_chars` from 3000 to 400 kept the old 3000-character
+  chunks, and the same model name on another server reused the first server's vectors.
+- New model weights under the same name rebuild the index: the digest Ollama reports in
+  `/api/tags` is recorded and checked. Other servers report none; set `model_revision` (or
+  `--model-revision`, `SCOUT_MODEL_REVISION`) after changing their weights. `index` and `doctor` say
+  "digest not checked" when no digest was available, and the index is kept. The plugin caches the
+  digest for 5 minutes, so it may notice a re-pulled model up to 5 minutes later.
+- A keyword search filtered to some files (`glob`) no longer misses their matches when more than
+  1,000 stronger matches sit in other files: the filter is applied before the candidate limit.
+- Login details in the server address (`http://user:password@host/...`) broke every request and
+  were printed, password included, in error messages. They are now removed before any request,
+  with a warning that does not show them, and are never stored, shown or logged. Use an API key
+  for servers that need one.
+- `clear` now removes a folder's text from the index file. Before, the text stayed in the keyword
+  index's segments even after VACUUM; `clear` now merges that index (FTS5 `optimize`) first, and a
+  test checks the file's bytes.
+- Patterns written as `./docs/` or with Windows backslashes (`docs\*.md`) matched nothing; they now
+  mean `docs/` and `docs/*.md`.
+- The source distribution includes everything its tests read (`scripts/benchmark.py`,
+  `benchmarks/`, `CITATION.cff`), so the tests run from the unpacked sdist.
+
+### Added
+
+- A stored scope limits what is indexed: `hermes-scout index FOLDER --scope '*.md'` (kept per
+  folder; `--clear-scope` removes it) or the plugin's `scope` setting, which is written as the
+  stored scope of each folder it indexes. Each folder has one stored scope, recording who set it, so
+  the command line and the plugin never undo each other on the same index file: if they disagree,
+  the plugin refuses to index that folder and `doctor` shows the conflict. Patterns are
+  case-sensitive on every operating system. It is checked on the file's
+  path before the file is opened, so files outside it are never read, stored or sent to the
+  embeddings server. Narrowing it filters results at once and removes the excluded entries from the
+  searchable index on the next index run; widening needs an index run before new files appear.
+- `--scope` on `search` and `similar`, and the tools' `scope` argument, narrow that call's results
+  only, within the stored scope; like `glob`, they never delete, re-index or change the stored
+  scope.
+- A keyword-only search of a folder already indexed with the current settings makes no network
+  request (no digest lookup, no embedding) and notes how many files changed since.
+- `doctor` shows the model digest, the stored scope, a probe fingerprint (a diagnostic only), and
+  indexes kept for other settings, which keep their text until the folder is cleared. `index` says
+  why an index was rebuilt.
+- Results from `--json` and the tools include `index_id`, the stored index they came from.
+- A `package` CI job builds the sdist and wheel, installs each in a fresh environment, runs
+  `hermes-scout --version` and `doctor` against a loopback server, and runs the sdist's tests
+  against the installed package (`scripts/check_install.py`).
+- The benchmark workflow records the model digest after pulling it and checks it once one is
+  pinned.
+
+### Changed
+
+- The `chunk_chars` description said a new value applies to files indexed afterwards; a new value
+  now rebuilds the folder's index.
+
+### Documentation
+
+- New sections: the stored scope and which operations change it, what removal leaves on disk
+  (logical deletion; text can stay in the file until `clear`; no `secure_delete`), when the index is
+  rebuilt, the two size
+  limits (20 MB for documents, `max_file_kb` for text and code), and the location marker each
+  document format gets (Word and OpenDocument text have none).
+- The README explains that for code-like queries hybrid results are ordered by a fused score, while
+  the score shown is the cosine similarity. The citation abstract describes hybrid ranking.
+- The architecture picture shows one SQLite file with a partition per folder and settings. The
+  keyword-search card no longer says the question "shares no words" with the answer: none of its
+  words left after filler-word removal appear in it.
+- The screenshots are labelled illustrative: they are drawn from real output, not screen captures.
+- A development log for this release is in `docs/dev-notes/0.6.0.md`.
+
+### Planned
+
+- A `compact` step (FTS5 `optimize` and VACUUM without clearing an index) may come later, to remove
+  logically deleted text from the index file without re-embedding.
+
 ## [0.5.0] - 2026-11-24
 
 ### Added
@@ -161,7 +243,8 @@ All notable changes to this project are documented here. The format follows
 - Tests for the engine, the HTTP client, the command line and the Hermes wiring (34 tests, over 90%
   coverage), run in CI on Python 3.11 to 3.14 with ruff lint and CodeQL analysis.
 
-[Unreleased]: https://github.com/Shizoqua/hermes-scout/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/Shizoqua/hermes-scout/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/Shizoqua/hermes-scout/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/Shizoqua/hermes-scout/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/Shizoqua/hermes-scout/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/Shizoqua/hermes-scout/compare/v0.2.0...v0.3.0

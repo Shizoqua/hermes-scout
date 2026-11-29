@@ -9,7 +9,7 @@
         ["0.57", "src/storage/cache.py:1-19", "Read-through cache in front of the primary store."],
         ["0.54", "notes/meeting-2026-05-12.md:1-15", "# Platform meeting, 12 May"],
       ],
-      note: "The question shares no words with docs/backups.md, and it still comes first.",
+      note: "None of the question's words, once filler words are removed, appear in docs/backups.md, and it still comes first.",
       keyword: [
         ["src/uploads/images.py:1-16", "Processing for pictures people attach to tasks."],
         ["src/storage/cache.py:1-19", "Read-through cache in front of the primary store."],

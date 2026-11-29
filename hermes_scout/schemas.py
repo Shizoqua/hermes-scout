@@ -9,8 +9,16 @@ _PATH = {
 _GLOB = {
     "type": "string",
     "description": (
-        "Only consider files matching these patterns, relative to the folder, separated by commas "
-        "(e.g. '*.md', 'docs/', 'src/**/*.py'). Defaults to every indexed file."
+        "Only return results from files matching these patterns, relative to the folder, separated by "
+        "commas (e.g. '*.md', 'docs/', 'src/**/*.py'). Filters results only. Defaults to every indexed file."
+    ),
+}
+_SCOPE = {
+    "type": "string",
+    "description": (
+        "Only return results from files matching these patterns, separated by commas (e.g. '*.md', "
+        "'docs/'), within the plugin's scope setting. It never changes what is indexed: only the scope "
+        "setting does, and files outside that setting are never read or sent to the embeddings server."
     ),
 }
 _TOP_K = {
@@ -40,6 +48,7 @@ SCOUT_SEARCH: dict[str, Any] = {
             },
             "path": _PATH,
             "glob": _GLOB,
+            "scope": _SCOPE,
             "ranking": {
                 "type": "string",
                 "enum": ["hybrid", "semantic", "keyword"],
@@ -80,6 +89,7 @@ SCOUT_SIMILAR: dict[str, Any] = {
             },
             "path": _PATH,
             "glob": _GLOB,
+            "scope": _SCOPE,
             "top_k": _TOP_K,
         },
     },

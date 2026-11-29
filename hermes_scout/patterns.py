@@ -50,6 +50,13 @@ def glob_to_regex(pattern: str) -> str:
     return "".join(out)
 
 
+def _normalize_glob(raw: str) -> str:
+    glob = raw.strip().replace("\\", "/")
+    while glob.startswith("./"):
+        glob = glob[2:]
+    return glob
+
+
 def _compile(pattern: str) -> re.Pattern[str]:
     """A pattern with a ``/`` before its end is anchored to its base folder; one without matches a
     name at any depth."""
@@ -113,11 +120,13 @@ class PathFilter:
     """Search filter from comma-separated globs such as ``*.md``, ``docs/`` or ``src/**/*.py``.
 
     A path matches when any glob matches it. A glob ending in ``/`` means everything in that folder.
+    Backslashes are read as ``/`` and a leading ``./`` is dropped, so ``./docs/`` and ``docs\\*.md``
+    (Windows spelling) mean ``docs/`` and ``docs/*.md``.
     """
 
     def __init__(self, spec: str | list[str] | None):
         parts = spec if isinstance(spec, list) else str(spec or "").split(",")
-        self.globs = [p.strip() for p in parts if p and p.strip()]
+        self.globs = [g for g in (_normalize_glob(p) for p in parts if p) if g]
         self._regexes = [_compile(g + "**" if g.endswith("/") else g) for g in self.globs]
 
     def __bool__(self) -> bool:
@@ -125,3 +134,23 @@ class PathFilter:
 
     def matches(self, rel_path: str) -> bool:
         return not self._regexes or any(r.match(rel_path) for r in self._regexes)
+
+
+class AllOf(PathFilter):
+    """A filter that matches a path only when every one of ``filters`` matches it (empty ones are
+    ignored): the indexing scope and the result glob applied together."""
+
+    def __init__(self, filters: list[PathFilter]) -> None:
+        super().__init__(None)
+        self.filters = [f for f in filters if f]
+        self.globs = [g for f in self.filters for g in f.globs]
+
+    def __bool__(self) -> bool:
+        return bool(self.filters)
+
+    def matches(self, rel_path: str) -> bool:
+        return all(f.matches(rel_path) for f in self.filters)
+
+
+def all_of(*filters: PathFilter | None) -> AllOf:
+    return AllOf([f for f in filters if f is not None])

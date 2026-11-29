@@ -17,8 +17,12 @@ stores, and what, if anything, leaves your machine.
 - One index database: in Hermes, under the plugin's own data folder
   (`<hermes home>/plugin-data/hermes-scout/index.db`); on the command line, in your user cache
   folder (`~/.cache/hermes-scout/index.db` on Linux).
-- The index holds text chunks of the files it read and their embedding vectors. Delete it any time
-  with `/scout clear all`, `hermes-scout clear --all`, or by deleting the file.
+- The index holds text chunks of the files it read and their embedding vectors. Text removed from
+  the index (changed or deleted files, files outside a narrowed scope) is deleted logically: no
+  search returns it, but it can stay in the file until you clear the folder. `/scout clear`,
+  `hermes-scout clear FOLDER` or `--all` also remove it from the file (keyword-index merge and
+  VACUUM). Deleting the file removes everything. hermes-scout does not use SQLite's
+  `secure_delete`, and cannot reach backups or filesystem snapshots of the file.
 
 ## What leaves your machine
 
