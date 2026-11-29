@@ -186,3 +186,38 @@ def test_doctor_status_and_clear(server, notes, tmp_path, capsys):
 def test_doctor_fails_when_the_server_is_down(tmp_path, capsys):
     code, out, _ = _run(capsys, "doctor", "--base-url", "http://127.0.0.1:9/v1", "--index", str(tmp_path / "i.db"))
     assert code == 1 and "FAIL  Embeddings" in out
+
+
+# --- 0.6.0 regressions: these fail on 27a4635 -------------------------------------------------
+
+
+def _long_note(folder):
+    lines = [f"Line {n}: the nightly backup copies the database to cold storage." for n in range(40)]
+    (folder / "long.md").write_text("\n".join(lines), encoding="utf-8")
+
+
+def _index_json(capsys, server, folder, db, *extra):
+    code, out, _ = _run(
+        capsys, "search", "backup", str(folder), "--base-url", server["url"], "--index", str(db), "--json", *extra
+    )
+    assert code == 0
+    return json.loads(out)
+
+
+def test_changing_chunk_size_rebuilds_the_index(server, notes, tmp_path, capsys):
+    """Issue 1: an index built with 3000-character chunks must not be reused for 400."""
+    _long_note(notes)
+    db = tmp_path / "i.db"
+    big = _index_json(capsys, server, notes, db, "--chunk-chars", "3000")["index"]["chunks"]
+    small = _index_json(capsys, server, notes, db, "--chunk-chars", "400")
+    assert small["index"]["chunks"] > big
+    assert all(len(r["text"]) <= 400 + 40 for r in small["results"])  # room for a location marker
+
+
+def test_scope_keeps_out_of_scope_files_from_the_embedding_server(server, notes, tmp_path, capsys):
+    """Issue 2: on 27a4635 only --glob exists and it filters results after indexing, so secret.py
+    was read and embedded. --scope limits what is indexed: an out-of-scope file is never sent."""
+    (notes / "secret.py").write_text("API_TOKEN = 'do-not-send-this'", encoding="utf-8")
+    _index_json(capsys, server, notes, tmp_path / "i.db", "--scope", "*.md")
+    sent = [text for batch in server["calls"] for text in batch]
+    assert sent and not any("do-not-send-this" in text for text in sent)

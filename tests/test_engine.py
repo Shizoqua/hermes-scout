@@ -7,7 +7,7 @@ import sqlite3
 
 import pytest
 
-from hermes_scout import engine
+from hermes_scout import engine, patterns
 
 DIM = 64
 
@@ -451,3 +451,17 @@ def test_fuse_scores_handles_empty_and_flat_lists():
 )
 def test_looks_like_code(query, expected):
     assert engine.looks_like_code(query) is expected
+
+
+def test_keyword_results_inside_the_glob_survive_many_better_matches_outside_it(tmp_path, conn):
+    """Issue 3: more than the keyword candidate limit of stronger matches outside the result glob
+    must not push the only matching file inside it out of the results."""
+    for n in range(1100):
+        write(tmp_path / "logs" / f"run{n:04}.txt", "E4021 E4021 E4021")
+    write(tmp_path / "docs" / "errors.md", "E4021 means the card was declined. " + "Details follow. " * 40)
+    files = list(engine.iter_files(tmp_path, max_files=5000))
+    engine.update_index(conn, tmp_path, "m", toy_embed, files)
+    found = engine.search(
+        conn, tmp_path, "m", None, 5, patterns.PathFilter(["docs/"]), query="E4021", ranking="keyword"
+    )
+    assert [r["path"] for r in found] == ["docs/errors.md"]
