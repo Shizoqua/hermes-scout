@@ -14,7 +14,7 @@ import urllib.request
 from collections.abc import Callable
 from typing import Any
 
-USER_AGENT = "hermes-scout/0.5.0"
+USER_AGENT = "hermes-scout/0.6.0"
 DEFAULT_BASE_URL = "http://localhost:11434/v1"  # Ollama's OpenAI-compatible API
 DEFAULT_MODEL = "nomic-embed-text"
 Opener = Callable[..., Any]
@@ -30,6 +30,22 @@ def display_url(url: str) -> str:
     parts = urllib.parse.urlsplit(url)
     host = parts.netloc.rpartition("@")[2]
     return urllib.parse.urlunsplit((parts.scheme, host, parts.path, "", ""))
+
+
+def without_login(url: str) -> str:
+    """``url`` with any ``user:password@`` removed and everything else kept. Login details in the
+    address are ignored (use an API key instead); left in, they would be read as the host name."""
+    parts = urllib.parse.urlsplit(url)
+    if "@" not in parts.netloc:
+        return url
+    return urllib.parse.urlunsplit(parts._replace(netloc=parts.netloc.rpartition("@")[2]))
+
+
+LOGIN_IGNORED = (
+    "the embeddings server address contains login details (user:password@); they are ignored and never "
+    "sent or stored. For a server that needs a key, set an API key (SCOUT_API_KEY, or the plugin's "
+    "api_key setting) instead"
+)
 
 
 class _SameOriginCredentials(urllib.request.HTTPRedirectHandler):
@@ -84,7 +100,7 @@ def embed_texts(
     if not texts:
         return []
     shown = display_url(base_url)
-    url = base_url.rstrip("/") + "/embeddings"
+    url = without_login(base_url).rstrip("/") + "/embeddings"
     headers = {"Content-Type": "application/json", "Accept": "application/json", "User-Agent": USER_AGENT}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
@@ -154,7 +170,7 @@ def model_digest(
     headers = {"Accept": "application/json", "User-Agent": USER_AGENT}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
-    request = urllib.request.Request(_ollama_root(base_url) + "/api/tags", headers=headers, method="GET")
+    request = urllib.request.Request(_ollama_root(without_login(base_url)) + "/api/tags", headers=headers, method="GET")
     try:
         with (opener or _default_opener)(request, timeout=timeout) as response:
             payload = json.loads(response.read().decode("utf-8"))

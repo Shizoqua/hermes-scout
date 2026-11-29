@@ -135,6 +135,7 @@ def _maintenance(args: argparse.Namespace, embed: engine.Embedder, api_key: str 
                 index_path=index_path,
                 identity=_identity(args),
                 digest=embeddings.model_digest(args.base_url, args.model, api_key=api_key),
+                scope=args.scope,
             )
             print(checks.format_checks(found))
             return 0 if all(c.ok for c in found) else 1
@@ -200,6 +201,9 @@ def _similar(
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     api_key = os.environ.get("SCOUT_API_KEY") or None
+    if embeddings.without_login(args.base_url) != args.base_url:
+        print(f"warning: {embeddings.LOGIN_IGNORED}", file=sys.stderr)
+        args.base_url = embeddings.without_login(args.base_url)
 
     def embed(texts: list[str]) -> list[list[float]]:
         return embeddings.embed_texts(texts, base_url=args.base_url, model=args.model, api_key=api_key)

@@ -31,8 +31,9 @@ project (paths, lines and counts exact, scores as recorded to two decimals, pass
 }
 ```
 
-A passage from a document starts with its `[page N]`, `[slide N]` or `[sheet Name]` line. For
-documents, `lines` counts lines of the extracted text, so cite the page, slide or sheet instead.
+A passage from a PDF, presentation or spreadsheet starts with its `[page N]`, `[slide N]` or
+`[sheet Name]` line (Word and OpenDocument text have none). For documents, `lines` counts lines of
+the extracted text, so cite the page, slide or sheet instead when there is one.
 
 | Argument | Meaning |
 |---|---|

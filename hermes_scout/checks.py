@@ -30,6 +30,7 @@ def run_checks(
     index_path: Path | None = None,
     identity: engine.IndexIdentity | None = None,
     digest: str | None = None,
+    scope: list[str] | None = None,
 ) -> list[Check]:
     """Everything a search needs: the embeddings server and model, keyword search, the index.
 
@@ -59,6 +60,13 @@ def run_checks(
                 "lookup gives up on any error); set model_revision (--model-revision) when its weights change"
             )
         checks.append(Check(True, "Model", detail))
+
+    if scope is not None:
+        if scope:
+            detail = f"only {', '.join(scope)}; other files are never read or sent to the embeddings server"
+        else:
+            detail = "every eligible file (set scope, or --scope, to index only some)"
+        checks.append(Check(True, "Scope", detail))
 
     if engine.has_keyword_index(conn):
         checks.append(Check(True, "Keyword search", "SQLite full-text search (FTS5) is available"))

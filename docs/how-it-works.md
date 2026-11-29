@@ -43,8 +43,8 @@ Inside Hermes, paths Hermes's file tools refuse to read are skipped as well.
 ## Documents
 
 Documents up to 20 MB are indexed by their text, extracted on your machine with Python's standard
-library. Each page, slide or sheet starts with a `[page N]`, `[slide N]` or `[sheet Name]` line,
-and every result from a document starts with the line it falls under, so it says where it came
+library. Each PDF page, slide or sheet starts with a `[page N]`, `[slide N]` or `[sheet Name]`
+line, and every result from such a document starts with the line it falls under, so it says where it came
 from even when that line is far above the passage. For documents, a result's `lines` count lines
 of the extracted text, not of the file. Turn documents off with the `read_documents` setting or
 `--no-documents`.

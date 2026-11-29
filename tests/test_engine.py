@@ -687,3 +687,41 @@ def test_only_the_default_port_of_each_scheme_is_dropped_and_path_case_is_kept()
     assert engine.normalize_base_url("https://host:80/v1") == "https://host:80/v1"
     assert engine.normalize_base_url("HTTPS://Host:443/V1/Embed/") == "https://host/V1/Embed"
     assert engine.normalize_base_url("http://HOST:80/Api") == "http://host/Api"
+
+
+# --- 0.6.0 items folded into task C -------------------------------------------------------------
+
+
+def test_the_sql_keyword_filter_selects_the_same_files_as_path_filter(tmp_path, conn):
+    paths = ["a.md", "A.MD", "docs/b.md", "docs/deep/c.md", "src/x.py", "src/deep/y.PY", "notes.txt", "docs/z.txt"]
+    files = [write(tmp_path / p, "zebra stripes") for p in paths]
+    engine.update_index(conn, tmp_path, ident(), toy_embed, files)
+    stored = {r[0] for r in conn.execute("SELECT path FROM files")}
+    assert stored == set(paths)
+    for pattern in ["*.md", "*.MD", "docs/*", "docs/**", "docs/", "**/*.py", "src/**/*.PY", "*", "d*/b.md", "?.md"]:
+        wanted = {p for p in stored if patterns.PathFilter([pattern]).matches(p)}
+        found = engine.search(
+            conn, tmp_path, ident().id, None, 50, patterns.PathFilter([pattern]), query="zebra", ranking="keyword"
+        )
+        assert {r["path"] for r in found} == wanted, pattern
+
+
+def test_symlinks_inside_scope_are_never_followed(tmp_path, opened):
+    root, outside = tmp_path / "root", tmp_path / "outside"
+    write(outside / "secret.md", "outside the root")
+    write(root / "docs" / "plan.md", "inside")
+    write(root / "private" / "hidden.md", "outside the scope")
+    links = {
+        root / "docs" / "to-outside.md": outside / "secret.md",
+        root / "docs" / "to-private.md": root / "private" / "hidden.md",
+        root / "docs" / "outside-dir": outside,
+        root / "docs" / "private-dir": root / "private",
+    }
+    for link, target in links.items():
+        try:
+            link.symlink_to(target, target_is_directory=target.is_dir())
+        except OSError:
+            pytest.skip("this system cannot create symlinks")
+    found = [p.relative_to(root).as_posix() for p in engine.iter_files(root, scope=patterns.PathFilter(["docs/"]))]
+    assert found == ["docs/plan.md"]
+    assert set(opened) <= {"plan.md"}

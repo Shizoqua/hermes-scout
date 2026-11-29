@@ -331,3 +331,25 @@ def test_credentials_in_the_server_address_never_reach_output_or_the_index(loopb
         outputs.append(out + err)
     assert all("s3cret" not in text for text in outputs)
     assert b"s3cret" not in db.read_bytes()
+
+
+def test_login_details_in_the_address_are_ignored_with_a_warning(loopback, notes, tmp_path, capsys):
+    url = loopback["url"].replace("http://", "http://user:s3cret@")
+    code, out, err = _run(capsys, "index", str(notes), "--base-url", url, "--index", str(tmp_path / "i.db"))
+    assert code == 0 and "Indexed 2 new or changed files" in out
+    assert "login details" in err and "ignored" in err and "s3cret" not in out + err
+    assert loopback["sent"]() and set(loopback["auth"]) == {None}  # requests went out, without them
+
+
+def test_similar_respects_scope_and_doctor_shows_it(loopback, notes, tmp_path, capsys):
+    (notes / "retry-notes.py").write_text("# retry after a 429 rate limit with backoff", encoding="utf-8")
+    db = tmp_path / "i.db"
+    _cli(capsys, loopback, db, "index", str(notes))
+    code, out, _ = _cli(
+        capsys, loopback, db, "similar", "--text", "rate limit retries", "--in", str(notes), "--scope", "*.md", "--json"
+    )
+    assert code == 0 and {r["path"] for r in json.loads(out)["results"]} <= {"retries.md", "pasta.md"}
+    code, out, _ = _cli(capsys, loopback, db, "doctor", "--scope", "*.md", "--scope", "docs/")
+    assert "Scope: only *.md, docs/" in out
+    code, out, _ = _cli(capsys, loopback, db, "doctor")
+    assert "Scope: every eligible file" in out

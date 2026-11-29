@@ -19,7 +19,7 @@ from . import checks, embeddings, engine, patterns, schemas
 
 logger = logging.getLogger(__name__)
 
-__version__ = "0.5.0"
+__version__ = "0.6.0"
 
 PLUGIN_ID = "hermes-scout"
 API_KEY_ENV = "SCOUT_API_KEY"
@@ -92,7 +92,11 @@ class _Endpoint:
     def __init__(self, ctx: Any) -> None:
         from agent.secret_scope import get_secret
 
-        self.base_url, self.model = _setting(ctx, "base_url"), _setting(ctx, "embedding_model")
+        configured = _setting(ctx, "base_url")
+        self.base_url, self.model = embeddings.without_login(configured), _setting(ctx, "embedding_model")
+        self.login_ignored = self.base_url != configured
+        if self.login_ignored:
+            logger.warning("hermes-scout: %s", embeddings.LOGIN_IGNORED)
         self.identity = engine.IndexIdentity(
             self.model, self.base_url, _setting(ctx, "chunk_chars"), _setting(ctx, "model_revision") or None
         )
@@ -206,7 +210,7 @@ def _search(ctx: Any, args: dict[str, Any]) -> dict[str, Any]:
     note = " ".join(n for n in (note, engine.stale_note(stats.get("changed_files", 0))) if n)
     if note:
         out["note"] = note
-    _report_filters(out, args, stats)
+    _report_filters(out, args, stats, endpoint)
     return out
 
 
@@ -268,16 +272,18 @@ def _similar(ctx: Any, args: dict[str, Any]) -> dict[str, Any]:
         "index": stats,
     }
     out["source"] = {"file": rel, "lines": args.get("lines") or None} if rel else {"text": text}
-    _report_filters(out, args, stats)
+    _report_filters(out, args, stats, endpoint)
     return out
 
 
-def _report_filters(out: dict[str, Any], args: dict[str, Any], stats: dict[str, Any]) -> None:
-    """Say which result glob and which indexing scope the answer used."""
+def _report_filters(out: dict[str, Any], args: dict[str, Any], stats: dict[str, Any], endpoint: _Endpoint) -> None:
+    """Say which result glob and which indexing scope the answer used, and warn about ignored login details."""
     if glob := patterns.PathFilter(args.get("glob")):
         out["glob"] = glob.globs
     if "scope" in stats:
         out["scope"] = stats.pop("scope")
+    if endpoint.login_ignored:
+        out["note"] = " ".join(n for n in (out.get("note"), embeddings.LOGIN_IGNORED.capitalize() + ".") if n)
 
 
 def _make_handler(ctx: Any, name: str, run: Callable[[Any, dict[str, Any]], dict[str, Any]]) -> Callable[..., str]:
@@ -322,6 +328,7 @@ def _command(ctx: Any, raw_args: str) -> str:
                     index_path=_index_path(),
                     identity=endpoint.identity,
                     digest=endpoint.digest(),
+                    scope=patterns.PathFilter(_setting(ctx, "scope")).globs,
                 )
             finally:
                 conn.close()

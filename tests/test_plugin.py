@@ -419,3 +419,22 @@ def test_plugin_never_logs_or_returns_credentials_from_the_address(plugin, monke
     report = _scout(plugin, "doctor")
     assert "error" in out and "cannot reach" in out["error"]
     assert "s3cret" not in json.dumps(out) and "s3cret" not in report and "s3cret" not in caplog.text
+
+
+def test_plugin_similar_respects_scope_and_doctor_shows_it(plugin, digests):
+    _secret_folder(plugin)
+    _call(plugin, {"query": "plan"})  # index everything first
+    out = _call(plugin, {"text": "API token", "scope": "*.md"}, tool="scout_similar")
+    assert [r["path"] for r in out["results"]] == ["plan.md"]
+    ctx = FakeCtx({"scope": "*.md"})
+    plugin.register(ctx)
+    assert "Scope: only *.md" in ctx.commands["scout"]("doctor")
+
+
+def test_plugin_warns_that_login_details_are_ignored(plugin, digests, caplog):
+    (plugin.work / "a.md").write_text("alpha", encoding="utf-8")
+    caplog.set_level("WARNING")
+    out = _call(plugin, {"query": "alpha"}, settings={"base_url": "http://user:s3cret@127.0.0.1:11434/v1"})
+    assert "login details" in out["note"] and "s3cret" not in json.dumps(out)
+    assert "login details" in caplog.text and "s3cret" not in caplog.text
+    assert all(kwargs["base_url"] == "http://127.0.0.1:11434/v1" for _, kwargs in plugin.calls)

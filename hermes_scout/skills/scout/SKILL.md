@@ -36,7 +36,8 @@ tags: [search, files, notes, code, retrieval]
    folders): it changes what is indexed, so changing it back and forth re-reads files.
 4. Read the returned passages, then open the best file at the given line range before answering.
    Cite the file path and lines in the answer. For documents, the lines count lines of the
-   extracted text, so cite the page, slide or sheet from the result's first line instead.
+   extracted text, so cite the page, slide or sheet from the result's first line instead when it
+   has one (Word and OpenDocument text results have no such line).
 5. If a result looks off, try `ranking: keyword` for names and codes, or `ranking: semantic` for
    loosely worded ideas.
 

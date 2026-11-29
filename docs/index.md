@@ -133,7 +133,7 @@ any terminal.</p>
   <div class="sc-yes"><h3>Good for</h3><ul>
     <li>Finding a passage when you don't remember its words</li>
     <li>Code names and error codes, found exactly</li>
-    <li>PDF, Word, Excel, PowerPoint and OpenDocument files, with the page, slide or sheet</li>
+    <li>PDF, Word, Excel, PowerPoint and OpenDocument files, with the page, slide or sheet where the format has one</li>
     <li>Private folders: indexing and search run on your machine</li>
   </ul></div>
   <div class="sc-no"><h3>Not for</h3><ul>

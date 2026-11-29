@@ -33,6 +33,23 @@ jobs:
         run: |
           for _ in $(seq 1 30); do curl -sf http://localhost:11434/api/version && break; sleep 2; done
           curl -sf http://localhost:11434/api/pull -d '{"model": "nomic-embed-text", "stream": false}'
+      - name: Verify the model digest
+        # The published results were produced with one exact build of the model. Pin its digest here
+        # (from this step's output in a trusted run, or `ollama list` locally); while it is empty, the
+        # step only records the digest it saw.
+        env:
+          EXPECTED_DIGEST: ""
+        run: |
+          digest=$(curl -sf http://localhost:11434/api/tags | python -c "import json, sys
+          models = json.load(sys.stdin)['models']
+          print(next(m['digest'] for m in models if m['name'] in ('nomic-embed-text', 'nomic-embed-text:latest')))")
+          echo "nomic-embed-text digest: $digest" | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ -z "$EXPECTED_DIGEST" ]; then
+            echo "::warning::EXPECTED_DIGEST is not pinned in benchmark.yml; the model digest was recorded, not verified"
+          elif [ "$digest" != "$EXPECTED_DIGEST" ]; then
+            echo "::error::model digest $digest does not match the pinned $EXPECTED_DIGEST"
+            exit 1
+          fi
       - name: Run the benchmark
         run: >-
           python scripts/benchmark.py

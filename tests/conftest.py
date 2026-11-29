@@ -1,9 +1,21 @@
-"""Make the ``hermes_scout`` package importable from a source checkout."""
+"""Make the ``hermes_scout`` package importable from a source checkout.
 
+With ``SCOUT_TEST_INSTALLED=1`` the tests use the installed package instead (scripts/check_install.py
+runs the sdist's tests that way, against the package built from it)."""
+
+import os
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+_SOURCE = Path(__file__).resolve().parents[1]
+if os.environ.get("SCOUT_TEST_INSTALLED") != "1":
+    sys.path.insert(0, str(_SOURCE))
+else:
+    import hermes_scout
+
+    _where = Path(hermes_scout.__file__).resolve()
+    assert not _where.is_relative_to(_SOURCE), f"testing the source tree, not the installed package: {_where}"
+    print(f"testing the installed package at {_where.parent}")
 
 
 # --- shared by test_cli.py and test_plugin.py --------------------------------------------------
@@ -37,6 +49,7 @@ def loopback():
 
         def do_GET(self):
             state["requests"].append(("GET", self.path, []))
+            state.setdefault("auth", []).append(self.headers.get("Authorization"))
             if self.path != "/api/tags":
                 self.send_error(404)
                 return
@@ -45,6 +58,7 @@ def loopback():
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             state["requests"].append(("POST", self.path, list(body["input"])))
+            state.setdefault("auth", []).append(self.headers.get("Authorization"))
             self._send({"data": [{"index": i, "embedding": v} for i, v in enumerate(_toy_embed(body["input"]))]})
 
         def log_message(self, *args):

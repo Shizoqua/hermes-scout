@@ -19,6 +19,33 @@
 
 The command line takes the same values as flags; see [Command line](cli.md#options).
 
+## Size limits
+
+Two separate limits decide which files are read:
+
+| Kind of file | Limit | Setting |
+|---|---|---|
+| Text and code (`.md`, `.py`, `.json`, ...) | 1,000 KB by default | `max_file_kb` (`--max-file-kb`) |
+| Documents (PDF, Word, Excel, PowerPoint, OpenDocument) | 20 MB, fixed | none |
+
+`max_file_kb` does not apply to documents, and the 20 MB limit does not apply to text files. Larger
+files are skipped, not cut short. `max_files` (2,000 by default) caps how many files of either kind
+are indexed per folder.
+
+## Where a document passage comes from
+
+A passage from a document starts with a marker line that says where it is, even when the marker
+is far above the passage in the document:
+
+| Format | Marker |
+|---|---|
+| PDF | `[page N]` |
+| PowerPoint (`.pptx`), OpenDocument presentation (`.odp`) | `[slide N]` |
+| Excel (`.xlsx`), OpenDocument spreadsheet (`.ods`) | `[sheet Name]` |
+| Word (`.docx`), OpenDocument text (`.odt`) | none: these files do not record where pages break |
+
+Line numbers in results count lines of the extracted text, not lines of the original document.
+
 ## What is indexed: `scope` and `glob`
 
 - **`scope`** (`--scope` on the command line, the `scope` setting, or the tools' `scope` argument)
@@ -51,9 +78,9 @@ The plugin keeps the digest it looked up for 5 minutes, so after you re-pull a m
 every command. When the lookup fails, or the server reports no digest, `index` and `doctor` say
 "digest not checked" and the index is kept.
 
-Login details in `base_url` (`http://user:password@host/...`) are never stored, shown or logged:
-the index records the address without them, and messages print it without them. They are not
-used for requests either; for a server that needs a key, set `api_key` (`SCOUT_API_KEY`).
+Login details in `base_url` (`http://user:password@host/...`) are ignored: hermes-scout removes them
+before sending any request, prints a warning (without the password), and never stores, shows or logs
+them. For a server that needs a key, set `api_key` (`SCOUT_API_KEY`).
 
 A keyword-only search (`ranking: keyword`) of a folder already indexed with the current settings
 makes no network request: it searches the stored index as it is and notes how many files changed
