@@ -38,7 +38,7 @@ jobs:
         # (from this step's output in a trusted run, or `ollama list` locally); while it is empty, the
         # step only records the digest it saw.
         env:
-          EXPECTED_DIGEST: ""
+          EXPECTED_DIGEST: "0a109f422b47e3a30ba2b10eca18548e944e8a23073ee3f3e947efcf3c45e59f"  # nomic-embed-text:latest, recorded 2026-11-29
         run: |
           digest=$(curl -sf http://localhost:11434/api/tags | python -c "import json, sys
           models = json.load(sys.stdin)['models']
