@@ -158,7 +158,8 @@ def model_digest(
     model: str,
     *,
     api_key: str | None = None,
-    timeout: float = 2.0,
+    timeout: float = 5.0,
+    attempts: int = 2,
     opener: Opener | None = None,
 ) -> str | None:
     """The digest the server reports for ``model``, or ``None`` when it reports none.
@@ -166,16 +167,25 @@ def model_digest(
     Asks Ollama's ``GET /api/tags`` (List Local Models), whose entries carry ``name``, ``model`` and
     ``digest`` (https://github.com/ollama/ollama/blob/main/docs/api.md). Other OpenAI-compatible
     servers have no such endpoint and give ``None``; so does any error, so a lookup never fails a search.
+    A timeout or dropped connection is tried again (``attempts`` in all), because an index built while
+    no digest was known is rebuilt once one is: a busy machine should not cost a full re-index. An
+    HTTP error (a server without ``/api/tags``) is not retried.
     """
     headers = {"Accept": "application/json", "User-Agent": USER_AGENT}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
     request = urllib.request.Request(_ollama_root(without_login(base_url)) + "/api/tags", headers=headers, method="GET")
-    try:
-        with (opener or _default_opener)(request, timeout=timeout) as response:
-            payload = json.loads(response.read().decode("utf-8"))
-    except (OSError, ValueError):  # URLError, HTTPError and timeouts are OSErrors
-        return None
+    payload: Any = None
+    for attempt in range(max(1, attempts)):
+        try:
+            with (opener or _default_opener)(request, timeout=timeout) as response:
+                payload = json.loads(response.read().decode("utf-8"))
+            break
+        except urllib.error.HTTPError:
+            return None
+        except (OSError, ValueError):  # URLError and timeouts are OSErrors
+            if attempt + 1 >= max(1, attempts):
+                return None
     wanted = {model, model + ":latest"} if ":" not in model else {model}
     entries = payload.get("models") if isinstance(payload, dict) else None
     for entry in entries if isinstance(entries, list) else []:

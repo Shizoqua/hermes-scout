@@ -131,7 +131,8 @@ The plugin keeps the digest it looked up for 5 minutes, so after you re-pull a m
 every command. When the lookup fails, or the server reports no digest, `index` and `doctor` say
 "digest not checked" and the index is kept. An index built while no digest was known is rebuilt the first time a digest is
 known, because its vectors may come from other weights than the ones now reported ("Rebuilt: model
-digest first checked"). A keyword-only search of an index already built never looks the digest up.
+digest first checked"). The lookup waits up to 5 seconds and tries once more after a
+timeout or dropped connection, so a busy moment does not cost a full re-index. A keyword-only search of an index already built never looks the digest up.
 
 Login details in `base_url` (`http://user:password@host/...`) are ignored: hermes-scout removes them
 before sending any request, prints a warning (without the password), and never stores, shows or logs
