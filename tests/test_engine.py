@@ -831,3 +831,65 @@ def test_the_stored_scope_records_who_set_it(tmp_path, conn):
     assert engine.scope_record(conn, tmp_path) == (["*.py"], "cli")
     engine.set_stored_scope(conn, tmp_path, [])
     assert engine.scope_record(conn, tmp_path) is None
+
+
+# --- 0.6.0 review fixes ----------------------------------------------------------------------
+
+
+def _shifted_embed(texts):
+    """Vectors from "other weights": the toy vectors with every bucket moved by one."""
+    return [vec[1:] + vec[:1] for vec in toy_embed(texts)]
+
+
+def test_a_partition_built_without_a_digest_is_rebuilt_when_one_is_first_known(tmp_path, conn):
+    files = [write(tmp_path / "a.md", "alpha backup"), write(tmp_path / "b.md", "beta restore")]
+    engine.update_index(conn, tmp_path, ident(), _shifted_embed, files, digest=None)
+    first = engine.update_index(conn, tmp_path, ident(), toy_embed, files, digest="sha256:aaa")
+    assert first["rebuilt"] == 1 and first["rebuild_reason"] == "model digest first checked"
+    assert first["indexed_files"] == 2 and first["reused_files"] == 0
+    stored = {
+        path: list(engine.array.array("f", blob))
+        for path, blob in conn.execute("SELECT path, vec FROM chunks WHERE model = ?", (ident().id,))
+    }
+    expected = dict(zip(["a.md", "b.md"], toy_embed(["alpha backup", "beta restore"]), strict=True))
+    assert stored == {path: pytest.approx(vec) for path, vec in expected.items()}  # no vectors from the old weights
+    [partition] = [p for p in engine.index_overview(conn) if p["index_id"] == ident().id]
+    assert partition["digest"] == "sha256:aaa"
+    again = engine.update_index(conn, tmp_path, ident(), toy_embed, files, digest="sha256:aaa")
+    assert again["rebuilt"] == 0 and again["reused_files"] == 2
+
+
+def test_a_first_known_digest_on_an_empty_partition_is_just_recorded(tmp_path, conn):
+    files = [write(tmp_path / "a.md", "alpha")]
+    engine.update_index(conn, tmp_path, ident(), toy_embed, [], digest=None)
+    stats = engine.update_index(conn, tmp_path, ident(), toy_embed, files, digest="sha256:aaa")
+    assert stats["rebuilt"] == 0 and stats["indexed_files"] == 1
+
+
+def test_a_partition_built_without_a_digest_still_serves_a_warm_keyword_search(tmp_path, conn):
+    files = [write(tmp_path / "a.md", "E4021 means the card was declined")]
+    engine.update_index(conn, tmp_path, ident(), toy_embed, files, digest=None)
+    stats = engine.stats_without_refresh(conn, tmp_path, ident().id, files)
+    found = engine.search(conn, tmp_path, ident().id, None, 5, query="E4021", ranking="keyword")
+    assert stats["changed_files"] == 0 and [r["path"] for r in found] == ["a.md"]
+
+
+def test_narrowing_scope_removes_entries_from_every_partition_and_widening_reembeds(tmp_path, conn):
+    root = _scoped_folder(tmp_path)
+    everything = list(engine.iter_files(root))
+    big, small = ident(chunk_chars=3000), ident(chunk_chars=400)
+    engine.update_index(conn, root, big, toy_embed, everything)
+    engine.update_index(conn, root, small, toy_embed, everything)
+    secret_rows = "SELECT COUNT(*) FROM chunks WHERE text LIKE '%do-not-send-this%'"
+    assert conn.execute(secret_rows).fetchone()[0] >= 2
+
+    scope = patterns.PathFilter(["*.md"])
+    narrowed = engine.update_index(conn, root, big, toy_embed, list(engine.iter_files(root, scope=scope)), scope=scope)
+    assert narrowed["scope_removed_files"] == 2  # src/secret.py in both partitions
+    assert conn.execute(secret_rows).fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM files WHERE path = 'src/secret.py'").fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM chunks_fts WHERE chunks_fts MATCH 'API_TOKEN'").fetchone()[0] == 0
+
+    embedder = CountingEmbedder()
+    widened = engine.update_index(conn, root, small, embedder, everything)
+    assert widened["indexed_files"] == 1 and any("do-not-send-this" in t for t in embedder.texts)

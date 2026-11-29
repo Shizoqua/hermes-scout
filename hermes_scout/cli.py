@@ -269,7 +269,7 @@ def main(argv: list[str] | None = None) -> int:
             stale = engine.stale_note(stats["changed_files"])
         else:
             digest = embeddings.model_digest(args.base_url, args.model, api_key=api_key)
-            stats = engine.update_index(conn, root, identity, embed, files, digest=digest)
+            stats = engine.update_index(conn, root, identity, embed, files, digest=digest, scope=scope)
         if args.command == "index":
             print(_index_summary(stats))
             return 0
@@ -338,6 +338,8 @@ def _index_summary(stats: dict[str, Any]) -> str:
         line += f" Rebuilt: {stats['rebuild_reason']}."
     if stats.get("legacy_removed_files"):
         line += f" Removed {stats['legacy_removed_files']} files indexed by a version before 0.6.0."
+    if stats.get("scope_removed_files"):
+        line += f" Removed {stats['scope_removed_files']} files outside the stored scope from the searchable index."
     if not stats.get("digest_checked"):
         line += " Model digest not checked (the server reported none); the index was kept."
     return line
