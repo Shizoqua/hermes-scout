@@ -122,3 +122,43 @@ def _parse(payload: Any, expected: int, base_url: str) -> list[list[float]]:
     if len({len(v) for v in vectors}) != 1:
         raise EmbeddingError(f"embeddings server at {base_url} returned embeddings of different sizes")
     return vectors
+
+
+def _ollama_root(base_url: str) -> str:
+    """Ollama's native API root for an OpenAI-compatible ``base_url``: the same server without ``/v1``."""
+    parts = urllib.parse.urlsplit(base_url.rstrip("/"))
+    path = parts.path[: -len("/v1")] if parts.path.endswith("/v1") else parts.path
+    return urllib.parse.urlunsplit((parts.scheme, parts.netloc, path, "", ""))
+
+
+def model_digest(
+    base_url: str,
+    model: str,
+    *,
+    api_key: str | None = None,
+    timeout: float = 2.0,
+    opener: Opener | None = None,
+) -> str | None:
+    """The digest the server reports for ``model``, or ``None`` when it reports none.
+
+    Asks Ollama's ``GET /api/tags`` (List Local Models), whose entries carry ``name``, ``model`` and
+    ``digest`` (https://github.com/ollama/ollama/blob/main/docs/api.md). Other OpenAI-compatible
+    servers have no such endpoint and give ``None``; so does any error, so a lookup never fails a search.
+    """
+    headers = {"Accept": "application/json", "User-Agent": USER_AGENT}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    request = urllib.request.Request(_ollama_root(base_url) + "/api/tags", headers=headers, method="GET")
+    try:
+        with (opener or _default_opener)(request, timeout=timeout) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+    except (OSError, ValueError):  # URLError, HTTPError and timeouts are OSErrors
+        return None
+    wanted = {model, model + ":latest"} if ":" not in model else {model}
+    entries = payload.get("models") if isinstance(payload, dict) else None
+    for entry in entries if isinstance(entries, list) else []:
+        if not isinstance(entry, dict):
+            continue
+        if {entry.get("name"), entry.get("model")} & wanted and isinstance(entry.get("digest"), str):
+            return str(entry["digest"]) or None
+    return None

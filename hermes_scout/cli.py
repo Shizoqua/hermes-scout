@@ -8,8 +8,8 @@
     hermes-scout status
     hermes-scout clear ~/notes
 
-Settings come from flags, then the environment (SCOUT_BASE_URL, SCOUT_MODEL, SCOUT_API_KEY),
-then the defaults (a local Ollama server with nomic-embed-text).
+Settings come from flags, then the environment (SCOUT_BASE_URL, SCOUT_MODEL, SCOUT_MODEL_REVISION,
+SCOUT_API_KEY), then the defaults (a local Ollama server with nomic-embed-text).
 """
 
 from __future__ import annotations
@@ -42,6 +42,12 @@ def _parser() -> argparse.ArgumentParser:
         "--model",
         default=os.environ.get("SCOUT_MODEL", embeddings.DEFAULT_MODEL),
         help="embedding model name (default: %(default)s)",
+    )
+    common.add_argument(
+        "--model-revision",
+        default=os.environ.get("SCOUT_MODEL_REVISION") or None,
+        help="any label for the model's weights; change it to rebuild the index when a server without "
+        "digests (not Ollama) gets new weights under the same name",
     )
     common.add_argument("--index", type=Path, default=None, help=f"index database (default: {default_index_path()})")
     common.add_argument("--chunk-chars", type=int, default=1200, help="chunk size in characters (default: 1200)")
@@ -97,7 +103,12 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _maintenance(args: argparse.Namespace, embed: engine.Embedder) -> int:
+def _identity(args: argparse.Namespace) -> engine.IndexIdentity:
+    """The settings that name this run's index partition (see ``engine.IndexIdentity``)."""
+    return engine.IndexIdentity(args.model, args.base_url, max(1, args.chunk_chars), args.model_revision)
+
+
+def _maintenance(args: argparse.Namespace, embed: engine.Embedder, api_key: str | None) -> int:
     """``doctor``, ``status`` and ``clear``: commands about the index rather than one folder's search."""
     index_path = args.index or default_index_path()
     if args.command == "clear" and bool(args.path) == bool(args.all):
@@ -107,7 +118,13 @@ def _maintenance(args: argparse.Namespace, embed: engine.Embedder) -> int:
     try:
         if args.command == "doctor":
             found = checks.run_checks(
-                base_url=args.base_url, model=args.model, embed=embed, conn=conn, index_path=index_path
+                base_url=args.base_url,
+                model=args.model,
+                embed=embed,
+                conn=conn,
+                index_path=index_path,
+                identity=_identity(args),
+                digest=embeddings.model_digest(args.base_url, args.model, api_key=api_key),
             )
             print(checks.format_checks(found))
             return 0 if all(c.ok for c in found) else 1
@@ -140,14 +157,16 @@ def _print_results(results: list[dict[str, Any]]) -> None:
         print(f"      {first[:100]}")
 
 
-def _similar(args: argparse.Namespace, conn: sqlite3.Connection, root: Path, embed: engine.Embedder) -> Any:
+def _similar(
+    args: argparse.Namespace, conn: sqlite3.Connection, root: Path, index_id: str, embed: engine.Embedder
+) -> Any:
     """Results for ``similar``, or an error message (str) when the input is unusable."""
     if bool(args.file) == bool(args.text):
         return "give either a FILE or --text, not both"
     path_filter = patterns.PathFilter(args.glob)
     top_k = max(1, args.top_k)
     if args.text:
-        return engine.similar(conn, root, args.model, embed([args.text])[0], top_k, path_filter)
+        return engine.similar(conn, root, index_id, embed([args.text])[0], top_k, path_filter)
     target = Path(args.file).expanduser()
     target = (target if target.is_absolute() else Path.cwd() / target).resolve()
     if not target.is_relative_to(root):
@@ -162,10 +181,10 @@ def _similar(args: argparse.Namespace, conn: sqlite3.Connection, root: Path, emb
             lines = (int(first), int(last or first))
         except ValueError:
             return f"--lines must look like 10-40, got {args.lines!r}"
-    vector = engine.file_vector(conn, root, args.model, rel, lines)
+    vector = engine.file_vector(conn, root, index_id, rel, lines)
     if vector is None:
         return f"{rel} is not in the index (check its extension, size and .gitignore, and --lines)"
-    return engine.similar(conn, root, args.model, vector, top_k, path_filter, exclude_path=rel)
+    return engine.similar(conn, root, index_id, vector, top_k, path_filter, exclude_path=rel)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -176,7 +195,7 @@ def main(argv: list[str] | None = None) -> int:
         return embeddings.embed_texts(texts, base_url=args.base_url, model=args.model, api_key=api_key)
 
     if args.command in ("doctor", "status", "clear"):
-        return _maintenance(args, embed)
+        return _maintenance(args, embed, api_key)
     root = Path(args.path).expanduser().resolve()
     if not root.is_dir():
         print(f"error: not a folder: {root}", file=sys.stderr)
@@ -191,17 +210,26 @@ def main(argv: list[str] | None = None) -> int:
             read_documents=not args.no_documents,
         )
     )
+    identity = _identity(args)
     conn = _open_index(args.index or default_index_path())
+    stale: str | None = None
     try:
-        stats = engine.update_index(conn, root, args.model, embed, files, max_chars=max(1, args.chunk_chars))
+        warm_keyword = (
+            args.command == "search"
+            and engine.effective_ranking(conn, args.ranking)[0] == "keyword"
+            and engine.has_partition(conn, root, identity.id)
+        )
+        if warm_keyword:  # no network at all: no digest lookup, no embedding of changed files
+            stats = engine.stats_without_refresh(conn, root, identity.id, files)
+            stale = engine.stale_note(stats["changed_files"])
+        else:
+            digest = embeddings.model_digest(args.base_url, args.model, api_key=api_key)
+            stats = engine.update_index(conn, root, identity, embed, files, digest=digest)
         if args.command == "index":
-            print(
-                f"Indexed {stats['indexed_files']} new or changed files, reused {stats['reused_files']}, "
-                f"removed {stats['removed_files']}; {stats['chunks']} chunks in the index."
-            )
+            print(_index_summary(stats))
             return 0
         if args.command == "similar":
-            results = _similar(args, conn, root, embed)
+            results = _similar(args, conn, root, identity.id, embed)
             if isinstance(results, str):
                 print(f"error: {results}", file=sys.stderr)
                 return 2
@@ -216,7 +244,7 @@ def main(argv: list[str] | None = None) -> int:
             results = engine.search(
                 conn,
                 root,
-                args.model,
+                identity.id,
                 vector,
                 max(1, args.top_k),
                 patterns.PathFilter(args.glob),
@@ -224,6 +252,9 @@ def main(argv: list[str] | None = None) -> int:
                 ranking=ranking,
             )
             head = {"query": args.query, "ranking": ranking}
+            note = " ".join(n for n in (note, stale) if n) or None
+            if stale:
+                print(f"note: {stale}", file=sys.stderr)
             if note:
                 head["note"] = note
     except embeddings.EmbeddingError as err:
@@ -232,11 +263,31 @@ def main(argv: list[str] | None = None) -> int:
     finally:
         conn.close()
     if args.json:
-        payload = {**head, "root": str(root), "model": args.model, "results": results, "index": stats}
+        payload = {
+            **head,
+            "root": str(root),
+            "model": args.model,
+            "index_id": identity.id,
+            "results": results,
+            "index": stats,
+        }
         print(json.dumps(payload, ensure_ascii=False, indent=2))
     else:
         _print_results(results)
     return 0
+
+
+def _index_summary(stats: dict[str, Any]) -> str:
+    """One line for ``index``, saying why the partition was rebuilt or legacy rows removed."""
+    line = (
+        f"Indexed {stats['indexed_files']} new or changed files, reused {stats['reused_files']}, "
+        f"removed {stats['removed_files']}; {stats['chunks']} chunks in the index."
+    )
+    if stats.get("rebuild_reason"):
+        line += f" Rebuilt: {stats['rebuild_reason']}."
+    if stats.get("legacy_removed_files"):
+        line += f" Removed {stats['legacy_removed_files']} files indexed by a version before 0.6.0."
+    return line
 
 
 if __name__ == "__main__":

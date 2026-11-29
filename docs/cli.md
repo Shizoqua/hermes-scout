@@ -77,6 +77,7 @@ hermes-scout clear --all       # forget every index
 |---|---|---|
 | `--base-url` | `SCOUT_BASE_URL` | `http://localhost:11434/v1` |
 | `--model` | `SCOUT_MODEL` | `nomic-embed-text` |
+| `--model-revision` | `SCOUT_MODEL_REVISION` | not set; see [When the index is rebuilt](configuration.md#when-the-index-is-rebuilt) |
 | (none) | `SCOUT_API_KEY` | not set |
 | `--index` | (none) | `~/.cache/hermes-scout/index.db` (`%LOCALAPPDATA%` on Windows) |
 | `--chunk-chars` | (none) | `1200` |

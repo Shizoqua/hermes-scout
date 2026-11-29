@@ -10,6 +10,7 @@ import json
 import logging
 import sqlite3
 import threading
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -25,6 +26,7 @@ API_KEY_ENV = "SCOUT_API_KEY"
 DEFAULTS: dict[str, Any] = {
     "base_url": embeddings.DEFAULT_BASE_URL,
     "embedding_model": embeddings.DEFAULT_MODEL,
+    "model_revision": "",
     "top_k": 5,
     "chunk_chars": 1200,
     "max_files": 2000,
@@ -35,6 +37,10 @@ DEFAULTS: dict[str, Any] = {
 }
 # One indexing pass at a time: two concurrent first searches of a big folder would embed it twice.
 _INDEX_LOCK = threading.Lock()
+# Model digests by (normalised base_url, model), kept a few minutes so a normal search does not add
+# a request every call; new weights are still noticed shortly after they are pulled.
+DIGEST_TTL_SECONDS = 300.0
+_DIGEST_CACHE: dict[tuple[str, str], tuple[float, str | None]] = {}
 
 
 def _setting(ctx: Any, key: str) -> Any:
@@ -79,33 +85,56 @@ def _connect() -> sqlite3.Connection:
     return conn
 
 
-def _embedder(ctx: Any) -> tuple[str, engine.Embedder]:
-    from agent.secret_scope import get_secret
+class _Endpoint:
+    """The embeddings server from the settings: how to embed, and the index identity it implies."""
 
-    base_url, model = _setting(ctx, "base_url"), _setting(ctx, "embedding_model")
-    api_key = get_secret(API_KEY_ENV)
-    opener = None
-    if api_key:
-        from hermes_cli.urllib_security import open_credentialed_url
+    def __init__(self, ctx: Any) -> None:
+        from agent.secret_scope import get_secret
 
-        opener = open_credentialed_url
-    return model, lambda texts: embeddings.embed_texts(
-        texts, base_url=base_url, model=model, api_key=api_key, opener=opener
-    )
+        self.base_url, self.model = _setting(ctx, "base_url"), _setting(ctx, "embedding_model")
+        self.identity = engine.IndexIdentity(
+            self.model, self.base_url, _setting(ctx, "chunk_chars"), _setting(ctx, "model_revision") or None
+        )
+        self.api_key = get_secret(API_KEY_ENV)
+        self.opener = None
+        if self.api_key:
+            from hermes_cli.urllib_security import open_credentialed_url
+
+            self.opener = open_credentialed_url
+
+    def embed(self, texts: list[str]) -> list[list[float]]:
+        return embeddings.embed_texts(
+            texts, base_url=self.base_url, model=self.model, api_key=self.api_key, opener=self.opener
+        )
+
+    def digest(self) -> str | None:
+        """The model digest the server reports, cached for ``DIGEST_TTL_SECONDS``."""
+        key = (engine.normalize_base_url(self.base_url), self.model)
+        now = time.monotonic()
+        cached = _DIGEST_CACHE.get(key)
+        if cached and now - cached[0] < DIGEST_TTL_SECONDS:
+            return cached[1]
+        found = embeddings.model_digest(self.base_url, self.model, api_key=self.api_key, opener=self.opener)
+        _DIGEST_CACHE[key] = (now, found)
+        return found
 
 
-Prepared = tuple[Path, str, "engine.Embedder", patterns.PathFilter, sqlite3.Connection, dict[str, int]]
+Prepared = tuple[Path, _Endpoint, patterns.PathFilter, sqlite3.Connection, dict[str, Any]]
 
 
-def _prepare(ctx: Any, args: dict[str, Any]) -> Prepared | dict[str, Any]:
+def _prepare(ctx: Any, args: dict[str, Any], *, keyword_only: bool = False) -> Prepared | dict[str, Any]:
     """Resolve and check the folder, refresh its index and open it: what both tools start with.
-    Returns an error dict instead when the folder is unusable."""
+    Returns an error dict instead when the folder is unusable.
+
+    With ``keyword_only``, a folder already indexed with the current settings is used as stored,
+    without any network request (no digest lookup, no embedding of changed files); the stats then
+    say how many files changed since."""
     root = _resolve_root(args.get("path"))
     if not root.is_dir():
         return {"error": f"not a folder: {root}"}
     if blocked := _read_blocked(root):
         return {"error": blocked}
-    model, embed = _embedder(ctx)
+    endpoint = _Endpoint(ctx)
     files = list(
         engine.iter_files(
             root,
@@ -117,13 +146,18 @@ def _prepare(ctx: Any, args: dict[str, Any]) -> Prepared | dict[str, Any]:
         )
     )
     conn = _connect()
+    identity = endpoint.identity
     try:
-        with _INDEX_LOCK:
-            stats = engine.update_index(conn, root, model, embed, files, max_chars=_setting(ctx, "chunk_chars"))
+        if keyword_only and engine.has_keyword_index(conn) and engine.has_partition(conn, root, identity.id):
+            stats = engine.stats_without_refresh(conn, root, identity.id, files)
+        else:
+            digest = endpoint.digest()
+            with _INDEX_LOCK:
+                stats = engine.update_index(conn, root, identity, endpoint.embed, files, digest=digest)
     except BaseException:
         conn.close()
         raise
-    return root, model, embed, patterns.PathFilter(args.get("glob")), conn, stats
+    return root, endpoint, patterns.PathFilter(args.get("glob")), conn, stats
 
 
 def _top_k(ctx: Any, args: dict[str, Any]) -> int:
@@ -143,17 +177,27 @@ def _search(ctx: Any, args: dict[str, Any]) -> dict[str, Any]:
         if ranking not in engine.RANKINGS:
             ranking = DEFAULTS["ranking"]
     top_k = _top_k(ctx, args)
-    prepared = _prepare(ctx, args)
+    prepared = _prepare(ctx, args, keyword_only=ranking == "keyword")
     if isinstance(prepared, dict):
         return prepared
-    root, model, embed, path_filter, conn, stats = prepared
+    root, endpoint, path_filter, conn, stats = prepared
+    index_id = endpoint.identity.id
     try:
         ranking, note = engine.effective_ranking(conn, ranking)
-        vector = embed([query])[0] if ranking != "keyword" else None
-        results = engine.search(conn, root, model, vector, top_k, path_filter, query=query, ranking=ranking)
+        vector = endpoint.embed([query])[0] if ranking != "keyword" else None
+        results = engine.search(conn, root, index_id, vector, top_k, path_filter, query=query, ranking=ranking)
     finally:
         conn.close()
-    out = {"query": query, "ranking": ranking, "root": str(root), "model": model, "results": results, "index": stats}
+    out = {
+        "query": query,
+        "ranking": ranking,
+        "root": str(root),
+        "model": endpoint.model,
+        "index_id": index_id,
+        "results": results,
+        "index": stats,
+    }
+    note = " ".join(n for n in (note, engine.stale_note(stats.get("changed_files", 0))) if n)
     if note:
         out["note"] = note
     if path_filter:
@@ -190,7 +234,8 @@ def _similar(ctx: Any, args: dict[str, Any]) -> dict[str, Any]:
     prepared = _prepare(ctx, args)
     if isinstance(prepared, dict):
         return prepared
-    root, model, embed, path_filter, conn, stats = prepared
+    root, endpoint, path_filter, conn, stats = prepared
+    index_id = endpoint.identity.id
     try:
         rel = None
         if file_arg:
@@ -200,17 +245,23 @@ def _similar(ctx: Any, args: dict[str, Any]) -> dict[str, Any]:
                 rel = target.relative_to(root).as_posix()
             except ValueError:
                 return {"error": f"file is not inside the folder {root}: {file_arg}"}
-            vector = engine.file_vector(conn, root, model, rel, lines)
+            vector = engine.file_vector(conn, root, index_id, rel, lines)
             if vector is None:
                 return {
                     "error": f"{rel} is not in the index (check its extension, size and .gitignore, and the line range)"
                 }
         else:
-            vector = embed([text])[0]
-        results = engine.similar(conn, root, model, vector, top_k, path_filter, exclude_path=rel)
+            vector = endpoint.embed([text])[0]
+        results = engine.similar(conn, root, index_id, vector, top_k, path_filter, exclude_path=rel)
     finally:
         conn.close()
-    out: dict[str, Any] = {"root": str(root), "model": model, "results": results, "index": stats}
+    out: dict[str, Any] = {
+        "root": str(root),
+        "model": endpoint.model,
+        "index_id": index_id,
+        "results": results,
+        "index": stats,
+    }
     out["source"] = {"file": rel, "lines": args.get("lines") or None} if rel else {"text": text}
     if path_filter:
         out["glob"] = path_filter.globs
@@ -248,11 +299,17 @@ def _command(ctx: Any, raw_args: str) -> str:
             finally:
                 conn.close()
         if action == "doctor":
-            model, embed = _embedder(ctx)
+            endpoint = _Endpoint(ctx)
             conn = _connect()
             try:
                 found = checks.run_checks(
-                    base_url=_setting(ctx, "base_url"), model=model, embed=embed, conn=conn, index_path=_index_path()
+                    base_url=endpoint.base_url,
+                    model=endpoint.model,
+                    embed=endpoint.embed,
+                    conn=conn,
+                    index_path=_index_path(),
+                    identity=endpoint.identity,
+                    digest=endpoint.digest(),
                 )
             finally:
                 conn.close()
@@ -263,10 +320,15 @@ def _command(ctx: Any, raw_args: str) -> str:
                 return f"error: {prepared['error']}"
             root, *_, conn, stats = prepared
             conn.close()
-            return (
+            line = (
                 f"{root}: indexed {stats['indexed_files']} new or changed files, reused {stats['reused_files']}, "
                 f"removed {stats['removed_files']}; {stats['chunks']} chunks in the index."
             )
+            if stats.get("rebuild_reason"):
+                line += f" Rebuilt: {stats['rebuild_reason']}."
+            if stats.get("legacy_removed_files"):
+                line += f" Removed {stats['legacy_removed_files']} files indexed by a version before 0.6.0."
+            return line
         if action == "clear":
             if not rest:
                 return "Say which index to forget: /scout clear <folder>, or /scout clear all"

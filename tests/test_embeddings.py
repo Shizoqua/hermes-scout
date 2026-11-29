@@ -2,6 +2,7 @@
 
 import json
 import threading
+import urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
@@ -145,3 +146,61 @@ def test_api_key_follows_redirects_only_within_the_same_origin(redirect_pair, ta
     assert vectors == [[1.0, 0.0]]
     [(_, headers)] = redirect_pair["seen"]
     assert ("authorization" in headers) is keeps_key
+
+
+# --- 0.6.0: model digest from Ollama's /api/tags ------------------------------------------------
+
+
+def _tags_opener(payload, seen=None):
+    import io
+
+    class Response(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    def opener(request, timeout):
+        if seen is not None:
+            seen.append((request.get_method(), request.full_url, timeout))
+        if isinstance(payload, Exception):
+            raise payload
+        return Response(json.dumps(payload).encode())
+
+    return opener
+
+
+def test_model_digest_reads_ollama_tags_with_and_without_latest():
+    seen = []
+    tags = {"models": [{"name": "nomic-embed-text:latest", "model": "nomic-embed-text:latest", "digest": "sha256:abc"}]}
+    digest = embeddings.model_digest("http://localhost:11434/v1/", "nomic-embed-text", opener=_tags_opener(tags, seen))
+    assert digest == "sha256:abc"
+    assert seen == [("GET", "http://localhost:11434/api/tags", 2.0)]
+    assert embeddings.model_digest("http://x/v1", "nomic-embed-text:latest", opener=_tags_opener(tags)) == "sha256:abc"
+    assert embeddings.model_digest("http://x/v1", "other", opener=_tags_opener(tags)) is None
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        urllib.error.URLError("refused"),
+        TimeoutError("slow"),
+        {"models": "nope"},
+        ["not", "a", "dict"],
+        {"models": [{"name": "nomic-embed-text", "digest": 7}, "junk"]},
+    ],
+)
+def test_model_digest_is_none_on_any_failure(payload):
+    assert embeddings.model_digest("http://x/v1", "nomic-embed-text", opener=_tags_opener(payload)) is None
+
+
+def test_model_digest_without_v1_and_with_a_key():
+    seen = []
+
+    def opener(request, timeout):
+        seen.append((request.full_url, request.get_header("Authorization")))
+        raise urllib.error.URLError("refused")
+
+    assert embeddings.model_digest("http://host:8080/api-base", "m", api_key="k", opener=opener) is None
+    assert seen == [("http://host:8080/api-base/api/tags", "Bearer k")]

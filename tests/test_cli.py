@@ -221,3 +221,110 @@ def test_scope_keeps_out_of_scope_files_from_the_embedding_server(server, notes,
     _index_json(capsys, server, notes, tmp_path / "i.db", "--scope", "*.md")
     sent = [text for batch in server["calls"] for text in batch]
     assert sent and not any("do-not-send-this" in text for text in sent)
+
+
+# --- 0.6.0 task A ---------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def loopback():
+    """An Ollama-like server on 127.0.0.1: POST /v1/embeddings and GET /api/tags. Every request is
+    logged as (method, path, texts) so a test can prove what reached it, or that nothing did."""
+    state = {"requests": [], "digest": "sha256:" + "a" * 64, "model": "nomic-embed-text:latest"}
+
+    class Handler(BaseHTTPRequestHandler):
+        def _send(self, payload):
+            raw = json.dumps(payload).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def do_GET(self):
+            state["requests"].append(("GET", self.path, []))
+            if self.path != "/api/tags":
+                self.send_error(404)
+                return
+            self._send({"models": [{"name": state["model"], "model": state["model"], "digest": state["digest"]}]})
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            state["requests"].append(("POST", self.path, list(body["input"])))
+            self._send({"data": [{"index": i, "embedding": v} for i, v in enumerate(toy_embed(body["input"]))]})
+
+        def log_message(self, *args):
+            pass
+
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+
+    def stop():
+        httpd.shutdown()
+        httpd.server_close()
+        thread.join(timeout=5)
+        state["stopped"] = True
+
+    state["url"] = f"http://127.0.0.1:{httpd.server_port}/v1"
+    state["stop"] = stop
+    state["sent"] = lambda: [t for method, _, texts in state["requests"] if method == "POST" for t in texts]
+    yield state
+    if not state.get("stopped"):
+        stop()
+
+
+def _cli(capsys, loopback, db, *argv):
+    code, out, err = _run(capsys, *argv, "--base-url", loopback["url"], "--index", str(db))
+    return code, out, err
+
+
+def test_keyword_search_on_a_warm_index_makes_no_requests(loopback, notes, tmp_path, capsys):
+    db = tmp_path / "i.db"
+    assert _cli(capsys, loopback, db, "index", str(notes))[0] == 0
+    before = len(loopback["requests"])
+    code, out, _ = _cli(capsys, loopback, db, "search", "rate limit", str(notes), "--ranking", "keyword", "--json")
+    assert code == 0 and json.loads(out)["results"][0]["path"] == "retries.md"
+    assert len(loopback["requests"]) == before  # no digest lookup, no embedding
+
+    loopback["stop"]()
+    (notes / "pasta.md").write_text("Boil pasta in salted water, then drain.", encoding="utf-8")
+    code, out, _ = _cli(capsys, loopback, db, "search", "rate limit", str(notes), "--ranking", "keyword", "--json")
+    payload = json.loads(out)
+    assert code == 0 and payload["results"][0]["path"] == "retries.md"
+    assert "1 file changed since" in payload["note"]
+
+
+def test_keyword_search_without_an_index_still_builds_one(loopback, notes, tmp_path, capsys):
+    code, out, _ = _cli(capsys, loopback, tmp_path / "i.db", "search", "pasta", str(notes), "--ranking", "keyword")
+    assert code == 0 and "pasta.md" in out and loopback["sent"]()
+
+
+def test_a_new_model_digest_rebuilds_and_doctor_shows_it(loopback, notes, tmp_path, capsys):
+    db = tmp_path / "i.db"
+    _cli(capsys, loopback, db, "index", str(notes))
+    code, out, _ = _cli(capsys, loopback, db, "index", str(notes))
+    assert "Indexed 0 new or changed files, reused 2" in out
+    loopback["digest"] = "sha256:" + "b" * 64
+    code, out, _ = _cli(capsys, loopback, db, "index", str(notes))
+    assert "Indexed 2 new or changed files" in out and "model digest changed" in out
+    code, out, _ = _cli(capsys, loopback, db, "doctor")
+    assert code == 0 and "digest sha256:bbbbbbbbbbbb" in out
+
+
+def test_model_revision_flag_and_environment_pick_a_separate_partition(loopback, notes, tmp_path, capsys, monkeypatch):
+    db = tmp_path / "i.db"
+    plain = json.loads(_cli(capsys, loopback, db, "search", "pasta", str(notes), "--json")[1])["index_id"]
+    flag = json.loads(_cli(capsys, loopback, db, "search", "pasta", str(notes), "--json", "--model-revision", "r2")[1])[
+        "index_id"
+    ]
+    monkeypatch.setenv("SCOUT_MODEL_REVISION", "r2")
+    env = json.loads(_cli(capsys, loopback, db, "search", "pasta", str(notes), "--json")[1])["index_id"]
+    assert plain != flag == env
+
+
+def test_doctor_lists_partitions_the_current_settings_do_not_use(loopback, notes, tmp_path, capsys):
+    db = tmp_path / "i.db"
+    _cli(capsys, loopback, db, "index", str(notes), "--chunk-chars", "3000")
+    _cli(capsys, loopback, db, "index", str(notes))
+    code, out, _ = _cli(capsys, loopback, db, "doctor")
+    assert code == 0 and "1 partition(s) not used by the current settings" in out and "chunk 3000" in out

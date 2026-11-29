@@ -410,15 +410,16 @@ Any server that implements the OpenAI `POST /embeddings` API works. Set `base_ur
 
 In Hermes, edit them in the Desktop app (**Settings → Plugins → hermes-scout**) or with
 `hermes plugins config hermes-scout`. The command line takes the same settings as flags
-(`--base-url`, `--model`, `--chunk-chars`, `--max-files`, `--max-file-kb`, `--no-gitignore`, `--no-documents`, `-k`).
+(`--base-url`, `--model`, `--model-revision`, `--chunk-chars`, `--max-files`, `--max-file-kb`, `--no-gitignore`, `--no-documents`, `-k`).
 
 | Setting | Default | Meaning |
 |---|---|---|
 | `base_url` | `http://localhost:11434/v1` | OpenAI-compatible base URL; the plugin calls `<base_url>/embeddings` |
 | `embedding_model` | `nomic-embed-text` | Model name the endpoint serves |
+| `model_revision` | not set | Any label for the model's weights; change it to rebuild when a server other than Ollama gets new weights under the same name |
 | `api_key` | not set | Only for hosted endpoints; stored by Hermes as `SCOUT_API_KEY` |
 | `top_k` | `5` | Passages returned per search (the model may ask for 1 to 20) |
-| `chunk_chars` | `1200` | Chunk size in characters; applies to files indexed afterwards |
+| `chunk_chars` | `1200` | Chunk size in characters; a new value rebuilds the folder's index |
 | `max_files` | `2000` | Files indexed per folder |
 | `max_file_kb` | `1000` | Larger files are skipped |
 | `respect_gitignore` | `true` | Skip files and folders that `.gitignore` files in the searched folder ignore |

@@ -286,3 +286,62 @@ def test_scout_command_help_and_errors(plugin):
     assert _scout(plugin, "") == plugin.COMMAND_HELP
     assert _scout(plugin, "nonsense") == plugin.COMMAND_HELP
     assert _scout(plugin, "index missing-folder").startswith("error: not a folder")
+
+
+# --- 0.6.0 task A ---------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def digests(plugin, monkeypatch):
+    """Record every model-digest lookup the plugin makes, and choose its answer."""
+    state = {"calls": [], "digest": "sha256:" + "a" * 64}
+
+    def fake_digest(base_url, model, **kwargs):
+        state["calls"].append((base_url, model))
+        return state["digest"]
+
+    monkeypatch.setattr(plugin.embeddings, "model_digest", fake_digest)
+    plugin._DIGEST_CACHE.clear()
+    yield state
+    plugin._DIGEST_CACHE.clear()
+
+
+def test_keyword_search_on_a_warm_index_makes_no_requests(plugin, digests):
+    (plugin.work / "a.md").write_text("rate limit retries", encoding="utf-8")
+    (plugin.work / "b.md").write_text("pasta water", encoding="utf-8")
+    _call(plugin, {"query": "rate limit"})
+    plugin.calls.clear()
+    digests["calls"].clear()
+    out = _call(plugin, {"query": "rate limit", "ranking": "keyword"})
+    assert out["results"][0]["path"] == "a.md" and "note" not in out
+    assert plugin.calls == [] and digests["calls"] == []
+    (plugin.work / "b.md").write_text("pasta water, salted", encoding="utf-8")
+    out = _call(plugin, {"query": "rate limit", "ranking": "keyword"})
+    assert "1 file changed since" in out["note"] and plugin.calls == [] and digests["calls"] == []
+
+
+def test_the_digest_lookup_is_cached_between_searches(plugin, digests):
+    (plugin.work / "a.md").write_text("alpha", encoding="utf-8")
+    _call(plugin, {"query": "alpha"})
+    _call(plugin, {"query": "alpha"})
+    assert len(digests["calls"]) == 1
+
+
+def test_a_new_digest_rebuilds_after_the_cache_expires(plugin, digests, monkeypatch):
+    (plugin.work / "a.md").write_text("alpha", encoding="utf-8")
+    assert _call(plugin, {"query": "alpha"})["index"]["indexed_files"] == 1
+    digests["digest"] = "sha256:" + "b" * 64
+    plugin._DIGEST_CACHE.clear()  # as if the cache entry had expired
+    out = _call(plugin, {"query": "alpha"})
+    assert out["index"]["indexed_files"] == 1 and out["index"]["rebuilt"] == 1
+
+
+def test_model_revision_setting_picks_a_separate_partition(plugin, digests):
+    (plugin.work / "a.md").write_text("alpha", encoding="utf-8")
+    plain = _call(plugin, {"query": "alpha"})["index_id"]
+    revised = _call(plugin, {"query": "alpha"}, settings={"model_revision": "r2"})["index_id"]
+    assert plain != revised and plain.startswith("nomic-embed-text@")
+
+
+def test_scout_doctor_shows_the_model_digest(plugin, digests):
+    assert "digest sha256:aaaaaaaaaaaa" in _scout(plugin, "doctor")

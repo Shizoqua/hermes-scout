@@ -465,3 +465,140 @@ def test_keyword_results_inside_the_glob_survive_many_better_matches_outside_it(
         conn, tmp_path, "m", None, 5, patterns.PathFilter(["docs/"]), query="E4021", ranking="keyword"
     )
     assert [r["path"] for r in found] == ["docs/errors.md"]
+
+
+# --- 0.6.0 task A: index identity -------------------------------------------------------------
+
+
+def ident(**overrides):
+    fields = {"model": "toy", "base_url": "http://localhost:11434/v1", "chunk_chars": 1200} | overrides
+    return engine.IndexIdentity(**fields)
+
+
+def _long(path, lines=40):
+    return write(path, "\n".join(f"Line {n}: the nightly backup copies the database." for n in range(lines)))
+
+
+def test_index_id_ignores_url_spelling_but_not_settings():
+    same = [
+        "http://localhost:11434/v1",
+        "http://localhost:11434/v1/",
+        "HTTP://LocalHost:11434/v1",
+        "http://user:secret@localhost:11434/v1?key=x#frag",
+    ]
+    assert len({ident(base_url=url).id for url in same}) == 1
+    assert ident(base_url="https://example.com:443/v1").id == ident(base_url="https://example.com/v1").id
+    assert ident(base_url="http://example.com:80/v1").id == ident(base_url="http://example.com/v1").id
+    assert ident().id.startswith("toy@") and "secret" not in engine.normalize_base_url(same[3])
+    different = [
+        ident(base_url="http://localhost:11435/v1"),
+        ident(chunk_chars=400),
+        ident(model="other"),
+        ident(model_revision="2026-11"),
+    ]
+    assert len({ident().id} | {d.id for d in different}) == 5
+
+
+def test_chunk_size_change_rebuilds_and_keeps_the_other_partition(tmp_path, conn):
+    files = [_long(tmp_path / "long.md")]
+    big = engine.update_index(conn, tmp_path, ident(chunk_chars=3000), toy_embed, files)
+    small = engine.update_index(conn, tmp_path, ident(chunk_chars=400), toy_embed, files)
+    assert small["indexed_files"] == 1 and small["reused_files"] == 0
+    assert small["chunks"] > big["chunks"]
+    texts = [r[0] for r in conn.execute("SELECT text FROM chunks WHERE model = ?", (ident(chunk_chars=400).id,))]
+    assert texts and all(len(t) <= 400 for t in texts)
+    assert [p["index_id"] for p in engine.other_partitions(conn, tmp_path, ident(chunk_chars=400).id)] == [
+        ident(chunk_chars=3000).id
+    ]
+
+
+def test_same_model_name_on_another_endpoint_is_not_reused(tmp_path, conn):
+    files = [write(tmp_path / "a.md", "alpha"), write(tmp_path / "b.md", "beta")]
+    engine.update_index(conn, tmp_path, ident(), toy_embed, files)
+    embedder = CountingEmbedder()
+    stats = engine.update_index(conn, tmp_path, ident(base_url="http://gpu-box:11434/v1"), embedder, files)
+    assert stats["indexed_files"] == 2 and stats["reused_files"] == 0 and embedder.texts
+
+
+def test_changed_digest_rebuilds_and_an_unknown_digest_keeps_the_index(tmp_path, conn):
+    files = [write(tmp_path / "a.md", "alpha"), write(tmp_path / "b.md", "beta")]
+    engine.update_index(conn, tmp_path, ident(), toy_embed, files, digest="sha256:aaa")
+    same = engine.update_index(conn, tmp_path, ident(), toy_embed, files, digest="sha256:aaa")
+    unknown = engine.update_index(conn, tmp_path, ident(), toy_embed, files, digest=None)
+    assert same["reused_files"] == unknown["reused_files"] == 2 and same["rebuilt"] == unknown["rebuilt"] == 0
+    changed = engine.update_index(conn, tmp_path, ident(), toy_embed, files, digest="sha256:bbb")
+    assert changed["indexed_files"] == 2 and changed["rebuilt"] == 1
+    [partition] = [p for p in engine.index_overview(conn) if p["index_id"] == ident().id]
+    assert partition["digest"] == "sha256:bbb" and partition["chunks"] == 2
+
+
+def test_an_interrupted_index_resumes_without_duplicate_chunks(tmp_path, conn):
+    files = [write(tmp_path / f"{n}.md", f"note number {n}") for n in range(5)]
+    calls = []
+
+    def flaky(texts):
+        calls.append(texts)
+        if len(calls) > 2:
+            raise RuntimeError("embedding server went away")
+        return toy_embed(texts)
+
+    with pytest.raises(RuntimeError):
+        engine.update_index(conn, tmp_path, ident(), flaky, files)
+    stats = engine.update_index(conn, tmp_path, ident(), toy_embed, files)
+    assert stats["reused_files"] == 2 and stats["indexed_files"] == 3 and stats["chunks"] == 5
+    rows = conn.execute("SELECT path, start_line, end_line FROM chunks").fetchall()
+    assert len(rows) == len(set(rows)) == 5
+    assert conn.execute("SELECT COUNT(*) FROM chunks_fts").fetchone()[0] == 5
+
+
+def test_a_restart_reuses_unchanged_files(tmp_path):
+    db = tmp_path / "index.db"
+    root = tmp_path / "notes"
+    files = [write(root / "a.md", "alpha"), write(root / "b.md", "beta")]
+    first = sqlite3.connect(db)
+    engine.ensure_schema(first)
+    engine.update_index(first, root, ident(), toy_embed, files, digest="sha256:aaa")
+    first.close()
+
+    def must_not_embed(texts):
+        raise AssertionError(f"re-embedded {texts!r}")
+
+    again = sqlite3.connect(db)
+    engine.ensure_schema(again)
+    stats = engine.update_index(again, root, ident(), must_not_embed, files, digest="sha256:aaa")
+    assert stats["reused_files"] == 2 and stats["indexed_files"] == 0
+    again.close()
+
+
+def test_legacy_partition_text_is_removed_when_the_folder_is_first_indexed(tmp_path, conn):
+    one, two = tmp_path / "one", tmp_path / "two"
+    old_one = [write(one / "a.md", "legacy zebra text")]
+    old_two = [write(two / "a.md", "legacy zebra text")]
+    for root, files in ((one, old_one), (two, old_two)):
+        engine.update_index(conn, root, "nomic-embed-text", toy_embed, files)
+    conn.execute("DELETE FROM partitions")  # what a v0.5.0 index looks like: rows with no partition record
+    assert engine.index_overview(conn)[0]["legacy"]
+
+    stats = engine.update_index(conn, one, ident(), toy_embed, [write(one / "b.md", "fresh notes")])
+    assert stats["legacy_removed_files"] == 1
+    legacy = conn.execute("SELECT root FROM chunks WHERE model = 'nomic-embed-text'").fetchall()
+    assert legacy == [(str(two),)]  # the other folder is left alone until it is indexed
+    zebra = conn.execute("SELECT COUNT(*) FROM chunks_fts WHERE chunks_fts MATCH 'zebra'").fetchone()[0]
+    assert zebra == 1
+    assert {p["index_id"] for p in engine.index_overview(conn) if p["root"] == str(one)} == {ident().id}
+
+
+def test_has_partition(tmp_path, conn):
+    assert not engine.has_partition(conn, tmp_path, ident().id)
+    engine.update_index(conn, tmp_path, ident(), toy_embed, [write(tmp_path / "a.md", "alpha")])
+    assert engine.has_partition(conn, tmp_path, ident().id)
+
+
+def test_changes_since_index_counts_without_reading(tmp_path, conn):
+    files = [write(tmp_path / "a.md", "alpha"), write(tmp_path / "b.md", "beta")]
+    engine.update_index(conn, tmp_path, ident(), toy_embed, files)
+    write(tmp_path / "a.md", "alpha, edited")
+    write(tmp_path / "c.md", "new")
+    (tmp_path / "b.md").unlink()
+    files = list(engine.iter_files(tmp_path))
+    assert engine.changes_since_index(conn, tmp_path, ident().id, files) == 3
