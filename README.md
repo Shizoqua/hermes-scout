@@ -200,9 +200,9 @@ the measured benchmark numbers, made by [`scripts/make_screenshots.py`](scripts/
 - **Zero dependencies.** Python standard library only: nothing extra to install or audit.
 - **Respects `.gitignore`.** Files your project ignores (build output, logs, generated code) stay
   out of the index, at every folder level, with `!` re-includes, just like git.
-- **Filters.** Narrow a search to `*.md`, `docs/` or `src/**/*.py` without re-indexing, or set a
-  scope (`--scope`) to keep other files out of the index entirely: they are never read or sent to the
-  embeddings server.
+- **Filters.** Narrow a search to `*.md`, `docs/` or `src/**/*.py` without re-indexing, or store a
+  scope for a folder (`hermes-scout index FOLDER --scope '*.md'`, or the plugin's `scope` setting) to
+  keep other files out of the index entirely: they are never read or sent to the embeddings server.
 - **Precise results.** Every hit names the file, the line range and a cosine similarity score
   (keyword-only searches have no score). For queries made only of code-like names, hybrid ranking
   orders results by a fused keyword and meaning score, so the list order can differ from the order
@@ -417,7 +417,7 @@ Any server that implements the OpenAI `POST /embeddings` API works. Set `base_ur
 
 In Hermes, edit them in the Desktop app (**Settings → Plugins → hermes-scout**) or with
 `hermes plugins config hermes-scout`. The command line takes the same settings as flags
-(`--base-url`, `--model`, `--model-revision`, `--chunk-chars`, `--scope`, `--max-files`, `--max-file-kb`, `--no-gitignore`, `--no-documents`, `-k`).
+(`--base-url`, `--model`, `--model-revision`, `--chunk-chars`, `--max-files`, `--max-file-kb`, `--no-gitignore`, `--no-documents`, `-k`).
 
 | Setting | Default | Meaning |
 |---|---|---|
@@ -427,7 +427,7 @@ In Hermes, edit them in the Desktop app (**Settings → Plugins → hermes-scout
 | `api_key` | not set | Only for hosted endpoints; stored by Hermes as `SCOUT_API_KEY` |
 | `top_k` | `5` | Passages returned per search (the model may ask for 1 to 20) |
 | `chunk_chars` | `1200` | Chunk size in characters; a new value rebuilds the folder's index |
-| `scope` | not set | Only index files matching these comma-separated patterns (e.g. `*.md,docs/`); other files are never read or sent to the embeddings server |
+| `scope` | not set | The stored scope: only index files matching these comma-separated patterns (e.g. `*.md,docs/`); other files are never read or sent to the embeddings server (on the command line: `index FOLDER --scope`) |
 | `max_files` | `2000` | Files indexed per folder |
 | `max_file_kb` | `1000` | Larger files are skipped |
 | `respect_gitignore` | `true` | Skip files and folders that `.gitignore` files in the searched folder ignore |
@@ -470,8 +470,10 @@ The short version is below; [PRIVACY.md](PRIVACY.md) answers the common question
   that folder.
 - **Results:** the passages a search returns go to Hermes, which reads them with the model you
   chose for Hermes, as it would any file it opens. With a hosted model, that provider sees them.
-- **Files written:** the index database in the plugin's own data folder only. `/scout clear`
-  deletes rows from it; nothing else is ever deleted.
+- **Files written:** the index database in the plugin's own data folder only. Text removed from
+  the index (files that changed, were deleted or left the scope) is deleted logically and can stay
+  in the file until `/scout clear`, which removes it from the file (keyword-index merge and VACUUM).
+  Nothing else is ever deleted.
 - **Health check:** `/scout doctor` sends one fixed test sentence to the embeddings endpoint.
 - **Credentials:** the optional API key is read through Hermes's secret store and sent only to the
   configured endpoint. It is dropped if the endpoint redirects to another origin.

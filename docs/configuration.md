@@ -10,7 +10,7 @@
 | `api_key` | not set | Only for hosted endpoints; stored by Hermes as `SCOUT_API_KEY` |
 | `top_k` | `5` | Passages returned per search |
 | `chunk_chars` | `1200` | Chunk size in characters; a new value rebuilds the folder's index |
-| `scope` | not set | Only index files matching these comma-separated patterns (e.g. `*.md,docs/`); other files are never read or sent to the embeddings server |
+| `scope` | not set | The stored scope: only index files matching these comma-separated patterns (e.g. `*.md,docs/`); other files are never read or sent to the embeddings server |
 | `max_files` | `2000` | Files indexed per folder |
 | `max_file_kb` | `1000` | Larger files are skipped |
 | `respect_gitignore` | `true` | Skip files and folders that `.gitignore` files in the searched folder ignore |
@@ -46,18 +46,58 @@ is far above the passage in the document:
 
 Line numbers in results count lines of the extracted text, not lines of the original document.
 
-## What is indexed: `scope` and `glob`
+## What is indexed: the stored scope
 
-- **`scope`** (`--scope` on the command line, the `scope` setting, or the tools' `scope` argument)
-  decides what is indexed. It is checked on the file's path before the file is opened, so a file
-  outside it is never read, stored or sent to the embeddings server. Narrowing it removes the
-  passages of files that fall outside it from the folder's index on the next search; widening it
-  indexes the newly included files.
-- **`glob`** (`--glob`, the tools' `glob` argument) only filters results. Everything in scope is
-  still indexed, and so sent to the embeddings server.
+A folder's **stored scope** is the one policy that decides what is indexed. Only two things set it:
 
-Results always respect both. Index files stored for *other* settings (another model, chunk size or
-server) are not touched by a scope change; they keep their text until you clear the folder.
+| Where | How to set it | How to remove it |
+|---|---|---|
+| Command line | `hermes-scout index FOLDER --scope '*.md' --scope 'docs/'` (stored per folder in the index file) | `hermes-scout index FOLDER --clear-scope` |
+| Hermes plugin | the `scope` setting (applies to every folder) | empty the setting |
+
+Patterns are matched against paths relative to the folder. `./docs/` means `docs/`, and Windows
+backslashes (`docs\*.md`) mean `/`.
+
+- **Before reading.** The scope is checked on a file's path before the file is opened, so a file
+  outside it is never read, stored or sent to the embeddings server. Symlinks are never followed.
+- **Narrowing** takes effect in results at once: no result comes from a file outside the stored
+  scope. The excluded files' entries (chunks, keyword rows, and rows left by versions before 0.6.0)
+  are removed from the searchable index on the next index run, meaning the next `index`, or any
+  search other than a keyword-only search of a folder already indexed with the current settings.
+- **Widening** needs an index run before the newly included files can appear: a file that has not
+  been indexed under the current scope is never in results.
+
+### Narrowing one search: `--scope` on `search` and `similar`, `glob`
+
+`--scope` on `search` and `similar`, the tools' `scope` argument, and `--glob` / `glob` only narrow
+that call's results, within the stored scope. They never delete, re-index or widen anything, and
+never change the stored scope: asking for `*.py` when the stored scope is `*.md` returns nothing,
+and reads no `.py` file.
+
+Index partitions for *other* settings (another model, chunk size or server) are not touched by a
+scope change.
+
+## What removal leaves on disk
+
+Removing entries is a **logical deletion from the searchable index**: the rows are deleted and no
+search can return them. The text can still remain in the SQLite file until it is cleared, in free
+pages and in the keyword index's (FTS5) segments. This applies to:
+
+- files that leave the stored scope;
+- files that were deleted or changed;
+- partitions rebuilt after a settings or digest change;
+- rows from versions before 0.6.0.
+
+hermes-scout does not turn on SQLite's `secure_delete`, and runs VACUUM only on `clear`.
+
+`hermes-scout clear FOLDER` (or `/scout clear`) removes the folder's text from the file: it deletes
+the rows, merges the keyword index so its segments drop the deleted entries (FTS5 `optimize`), and
+rebuilds the file with VACUUM. Tests check that a distinctive string is gone from the file's bytes
+afterwards. `clear` keeps the folder's stored scope, because that is a policy, not indexed content.
+
+hermes-scout cannot reach copies outside the file, such as backups, a filesystem's snapshots, or
+blocks an SSD has not yet erased. To remove everything, delete the index file itself (its location
+is shown by `doctor`).
 
 ## When the index is rebuilt
 
@@ -86,8 +126,9 @@ A keyword-only search (`ranking: keyword`) of a folder already indexed with the 
 makes no network request: it searches the stored index as it is and notes how many files changed
 since. Any other search brings the index up to date first.
 
-Indexes made by versions before 0.6.0 are deleted, text included, the first time their folder is
-indexed by 0.6.0, so each folder is embedded once more after upgrading.
+Indexes made by versions before 0.6.0 are removed from the searchable index the first time their
+folder is indexed by 0.6.0, so each folder is embedded once more after upgrading. Their text can
+remain in the file until you clear the folder (see [What removal leaves on disk](#what-removal-leaves-on-disk)).
 
 ## Embedding servers
 

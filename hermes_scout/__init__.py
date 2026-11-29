@@ -140,7 +140,9 @@ def _prepare(ctx: Any, args: dict[str, Any], *, keyword_only: bool = False) -> P
     if blocked := _read_blocked(root):
         return {"error": blocked}
     endpoint = _Endpoint(ctx)
-    scope = patterns.PathFilter(args.get("scope") if args.get("scope") else _setting(ctx, "scope"))
+    # Only the `scope` setting (the stored policy) decides what is indexed. A `scope` argument narrows
+    # this call's results and never deletes, re-indexes or widens anything.
+    scope = patterns.PathFilter(_setting(ctx, "scope"))
     files = list(
         engine.iter_files(
             root,
@@ -165,9 +167,12 @@ def _prepare(ctx: Any, args: dict[str, Any], *, keyword_only: bool = False) -> P
         conn.close()
         raise
     glob = patterns.PathFilter(args.get("glob"))
+    narrowed = patterns.PathFilter(args.get("scope"))
     if scope:
         stats["scope"] = scope.globs
-    return root, endpoint, patterns.all_of(scope, glob), conn, stats
+    if narrowed:
+        stats["result_scope"] = narrowed.globs
+    return root, endpoint, patterns.all_of(scope, narrowed, glob), conn, stats
 
 
 def _top_k(ctx: Any, args: dict[str, Any]) -> int:
@@ -280,8 +285,9 @@ def _report_filters(out: dict[str, Any], args: dict[str, Any], stats: dict[str, 
     """Say which result glob and which indexing scope the answer used, and warn about ignored login details."""
     if glob := patterns.PathFilter(args.get("glob")):
         out["glob"] = glob.globs
-    if "scope" in stats:
-        out["scope"] = stats.pop("scope")
+    for key in ("scope", "result_scope"):
+        if key in stats:
+            out[key] = stats.pop(key)
     if endpoint.login_ignored:
         out["note"] = " ".join(n for n in (out.get("note"), embeddings.LOGIN_IGNORED.capitalize() + ".") if n)
 

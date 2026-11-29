@@ -41,7 +41,7 @@ the extracted text, so cite the page, slide or sheet instead when there is one.
 | `path` | Folder to search; relative paths resolve against the agent's working directory. |
 | `top_k` | Passages to return, 1 to 20. |
 | `glob` | Only return results from matching files, such as `*.md`, `docs/` or `src/**/*.py`; separate several with commas. It filters results only. |
-| `scope` | Only index matching files; other files are never read or sent to the embeddings server, and narrowing it removes their passages. Defaults to the `scope` setting. See [scope and glob](configuration.md#what-is-indexed-scope-and-glob). |
+| `scope` | Only return results from matching files, within the plugin's `scope` setting. It never changes what is indexed: only the `scope` setting does. See [the stored scope](configuration.md#what-is-indexed-the-stored-scope). |
 | `ranking` | `hybrid`: meaning for questions, exact words first for code names like `ERR_4291`; `semantic`: meaning only; `keyword`: exact words only. Defaults to the `ranking` setting. |
 
 ## Find related files

@@ -10,16 +10,15 @@ _GLOB = {
     "type": "string",
     "description": (
         "Only return results from files matching these patterns, relative to the folder, separated by "
-        "commas (e.g. '*.md', 'docs/', 'src/**/*.py'). Filters results only; see scope to limit what is "
-        "indexed. Defaults to every indexed file."
+        "commas (e.g. '*.md', 'docs/', 'src/**/*.py'). Filters results only. Defaults to every indexed file."
     ),
 }
 _SCOPE = {
     "type": "string",
     "description": (
-        "Only index files matching these patterns, separated by commas (e.g. '*.md', 'docs/'). Files "
-        "outside it are never read or sent to the embeddings server. Defaults to the plugin's scope "
-        "setting (every eligible file). Unlike glob, changing it changes what is indexed."
+        "Only return results from files matching these patterns, separated by commas (e.g. '*.md', "
+        "'docs/'), within the plugin's scope setting. It never changes what is indexed: only the scope "
+        "setting does, and files outside that setting are never read or sent to the embeddings server."
     ),
 }
 _TOP_K = {

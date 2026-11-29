@@ -45,7 +45,7 @@ config_schema:
     type: str
     default: ""
     label: Indexing scope
-    description: "Only index files matching these comma-separated patterns, e.g. *.md,docs/. Other files are never read or sent to the embeddings server; narrowing it removes their passages. Empty: every eligible file"
+    description: "The stored scope: only index files matching these comma-separated patterns, e.g. *.md,docs/. Other files are never read or sent to the embeddings server; narrowing it removes their passages from the searchable index on the next index run (the text can stay in the index file until /scout clear). Empty: every eligible file"
   max_files:
     type: int
     default: 2000

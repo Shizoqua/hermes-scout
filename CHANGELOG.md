@@ -9,8 +9,8 @@ All notable changes to this project are documented here. The format follows
 ## [0.6.0] - 2026-11-29
 
 **Upgrading:** each folder is embedded once more the first time 0.6.0 indexes it. Indexes made by
-earlier versions are deleted, text included, at that moment, because they do not record the
-settings they were built with.
+earlier versions are removed from the searchable index at that moment, because they do not record
+the settings they were built with; run `clear` to remove their text from the index file as well.
 
 ### Fixed
 
@@ -29,18 +29,27 @@ settings they were built with.
   were printed, password included, in error messages. They are now removed before any request,
   with a warning that does not show them, and are never stored, shown or logged. Use an API key
   for servers that need one.
+- `clear` now removes a folder's text from the index file. Before, the text stayed in the keyword
+  index's segments even after VACUUM; `clear` now merges that index (FTS5 `optimize`) first, and a
+  test checks the file's bytes.
+- Patterns written as `./docs/` or with Windows backslashes (`docs\*.md`) matched nothing; they now
+  mean `docs/` and `docs/*.md`.
 - The source distribution includes everything its tests read (`scripts/benchmark.py`,
   `benchmarks/`, `CITATION.cff`), so the tests run from the unpacked sdist.
 
 ### Added
 
-- `scope` (`--scope`, the plugin setting, and a tool argument) limits what is indexed. It is checked
-  on the file's path before the file is opened, so files outside it are never read, stored or sent
-  to the embeddings server; narrowing it removes their passages from the index. `glob` still filters
-  results only. Results respect both.
+- A stored scope limits what is indexed: `hermes-scout index FOLDER --scope '*.md'` (kept per
+  folder; `--clear-scope` removes it) or the plugin's `scope` setting. It is checked on the file's
+  path before the file is opened, so files outside it are never read, stored or sent to the
+  embeddings server. Narrowing it filters results at once and removes the excluded entries from the
+  searchable index on the next index run; widening needs an index run before new files appear.
+- `--scope` on `search` and `similar`, and the tools' `scope` argument, narrow that call's results
+  only, within the stored scope; like `glob`, they never delete, re-index or change the stored
+  scope.
 - A keyword-only search of a folder already indexed with the current settings makes no network
   request (no digest lookup, no embedding) and notes how many files changed since.
-- `doctor` shows the model digest, the current scope, a probe fingerprint (a diagnostic only), and
+- `doctor` shows the model digest, the stored scope, a probe fingerprint (a diagnostic only), and
   indexes kept for other settings, which keep their text until the folder is cleared. `index` says
   why an index was rebuilt.
 - Results from `--json` and the tools include `index_id`, the stored index they came from.
@@ -57,7 +66,9 @@ settings they were built with.
 
 ### Documentation
 
-- New sections: what is indexed (`scope` and `glob`), when the index is rebuilt, the two size
+- New sections: the stored scope and which operations change it, what removal leaves on disk
+  (logical deletion; text can stay in the file until `clear`; no `secure_delete`), when the index is
+  rebuilt, the two size
   limits (20 MB for documents, `max_file_kb` for text and code), and the location marker each
   document format gets (Word and OpenDocument text have none).
 - The README explains that for code-like queries hybrid results are ordered by a fused score, while

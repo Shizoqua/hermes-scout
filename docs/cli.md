@@ -85,7 +85,8 @@ hermes-scout clear --all       # forget every index
 | `--max-file-kb` | (none) | `1000` |
 | `--no-gitignore` | (none) | off: files `.gitignore` ignores are skipped |
 | `--no-documents` | (none) | off: PDF, Word, Excel, PowerPoint and OpenDocument files are indexed |
-| `--scope` | (none) | every eligible file; limits what is indexed, see [scope and glob](configuration.md#what-is-indexed-scope-and-glob) |
+| `--scope` on `index` | (none) | sets the folder's stored scope: only matching files are indexed from now on; `--clear-scope` removes it. See [the stored scope](configuration.md#what-is-indexed-the-stored-scope) |
+| `--scope` on `search`, `similar` | (none) | narrows that command's results only, within the stored scope; never changes the index |
 | `-g`, `--glob` | (none) | every indexed file; filters results only |
 | `--ranking` (search) | (none) | `hybrid` |
 

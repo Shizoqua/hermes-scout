@@ -31,6 +31,7 @@ def run_checks(
     identity: engine.IndexIdentity | None = None,
     digest: str | None = None,
     scope: list[str] | None = None,
+    folder_scopes: bool = False,
 ) -> list[Check]:
     """Everything a search needs: the embeddings server and model, keyword search, the index.
 
@@ -61,11 +62,19 @@ def run_checks(
             )
         checks.append(Check(True, "Model", detail))
 
-    if scope is not None:
+    if scope is not None:  # the plugin: one stored scope, the `scope` setting
         if scope:
             detail = f"only {', '.join(scope)}; other files are never read or sent to the embeddings server"
         else:
-            detail = "every eligible file (set scope, or --scope, to index only some)"
+            detail = "every eligible file (set the scope setting to index only some)"
+        checks.append(Check(True, "Scope", detail))
+    if folder_scopes:  # the command line: a stored scope per folder, set by `index --scope`
+        stored = engine.stored_scopes(conn)
+        if stored:
+            detail = "; ".join(f"{root}: {', '.join(globs)}" for root, globs in sorted(stored.items()))
+            detail += " (other files in these folders are never read or sent to the embeddings server)"
+        else:
+            detail = "no folder has a stored scope; every eligible file is indexed (set one with index --scope)"
         checks.append(Check(True, "Scope", detail))
 
     if engine.has_keyword_index(conn):

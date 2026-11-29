@@ -31,6 +31,12 @@ def default_index_path() -> Path:
     return (Path(base) if base else Path.home() / ".cache") / "hermes-scout" / "index.db"
 
 
+_RESULT_SCOPE_HELP = (
+    "only show results from matching files, within the folder's stored scope (repeatable). It never "
+    "changes what is indexed; use `hermes-scout index FOLDER --scope` for that"
+)
+
+
 def _parser() -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument(
@@ -53,13 +59,6 @@ def _parser() -> argparse.ArgumentParser:
     common.add_argument("--chunk-chars", type=int, default=1200, help="chunk size in characters (default: 1200)")
     common.add_argument("--max-files", type=int, default=2000, help="files indexed per folder (default: 2000)")
     common.add_argument("--max-file-kb", type=int, default=1000, help="skip larger files (default: 1000)")
-    common.add_argument(
-        "--scope",
-        action="append",
-        default=[],
-        help="only index matching files, e.g. '*.md' or 'docs/' (repeatable); other files are never opened, "
-        "stored or sent to the embeddings server, and narrowing it removes their passages from the index",
-    )
     common.add_argument("--no-gitignore", action="store_true", help="also index files that .gitignore files ignore")
     common.add_argument(
         "--no-documents", action="store_true", help="skip documents (PDF, Word, Excel, PowerPoint, OpenDocument)"
@@ -80,9 +79,9 @@ def _parser() -> argparse.ArgumentParser:
         "--glob",
         action="append",
         default=[],
-        help="only show results from matching files, e.g. '*.md', 'docs/' or 'src/**/*.py' (repeatable); "
-        "unlike --scope it does not limit what is indexed",
+        help="only show results from matching files, e.g. '*.md', 'docs/' or 'src/**/*.py' (repeatable)",
     )
+    search.add_argument("--scope", action="append", default=[], help=_RESULT_SCOPE_HELP)
     search.add_argument(
         "--ranking",
         choices=engine.RANKINGS,
@@ -100,10 +99,23 @@ def _parser() -> argparse.ArgumentParser:
     similar.add_argument(
         "-g", "--glob", action="append", default=[], help="only show results from matching files (repeatable)"
     )
+    similar.add_argument("--scope", action="append", default=[], help=_RESULT_SCOPE_HELP)
     similar.add_argument("--json", action="store_true", help="print the result as JSON")
 
     index = sub.add_parser("index", parents=[common], help="build or refresh the index for a folder")
     index.add_argument("path", nargs="?", default=".", help="folder to index (default: current folder)")
+    stored = index.add_mutually_exclusive_group()
+    stored.add_argument(
+        "--scope",
+        action="append",
+        default=[],
+        help="set the folder's stored scope: from now on only matching files, e.g. '*.md' or 'docs/', are "
+        "indexed (repeatable). Other files are never opened, stored or sent to the embeddings server, and "
+        "their passages leave the searchable index in this run",
+    )
+    stored.add_argument(
+        "--clear-scope", action="store_true", help="remove the folder's stored scope: index every eligible file"
+    )
 
     sub.add_parser("doctor", parents=[common], help="check the embeddings server, the model and keyword search")
     sub.add_parser("status", parents=[common], help="list the indexed folders")
@@ -135,7 +147,7 @@ def _maintenance(args: argparse.Namespace, embed: engine.Embedder, api_key: str 
                 index_path=index_path,
                 identity=_identity(args),
                 digest=embeddings.model_digest(args.base_url, args.model, api_key=api_key),
-                scope=args.scope,
+                folder_scopes=True,
             )
             print(checks.format_checks(found))
             return 0 if all(c.ok for c in found) else 1
@@ -174,7 +186,11 @@ def _similar(
     """Results for ``similar``, or an error message (str) when the input is unusable."""
     if bool(args.file) == bool(args.text):
         return "give either a FILE or --text, not both"
-    path_filter = patterns.all_of(patterns.PathFilter(args.scope), patterns.PathFilter(args.glob))
+    path_filter = patterns.all_of(
+        patterns.PathFilter(engine.stored_scope(conn, root)),
+        patterns.PathFilter(args.scope),
+        patterns.PathFilter(args.glob),
+    )
     top_k = max(1, args.top_k)
     if args.text:
         return engine.similar(conn, root, index_id, embed([args.text])[0], top_k, path_filter)
@@ -215,20 +231,25 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: not a folder: {root}", file=sys.stderr)
         return 2
 
-    files = list(
-        engine.iter_files(
-            root,
-            max_files=max(1, args.max_files),
-            max_file_bytes=max(1, args.max_file_kb) * 1024,
-            respect_gitignore=not args.no_gitignore,
-            read_documents=not args.no_documents,
-            scope=patterns.PathFilter(args.scope),
-        )
-    )
     identity = _identity(args)
     conn = _open_index(args.index or default_index_path())
     stale: str | None = None
     try:
+        # Only `index --scope` / `--clear-scope` change the folder's stored scope. A search's --scope
+        # narrows its own results and never changes what is indexed.
+        if args.command == "index" and (args.scope or args.clear_scope):
+            engine.set_stored_scope(conn, root, patterns.PathFilter(args.scope).globs)
+        scope = patterns.PathFilter(engine.stored_scope(conn, root))
+        files = list(
+            engine.iter_files(
+                root,
+                max_files=max(1, args.max_files),
+                max_file_bytes=max(1, args.max_file_kb) * 1024,
+                respect_gitignore=not args.no_gitignore,
+                read_documents=not args.no_documents,
+                scope=scope,
+            )
+        )
         warm_keyword = (
             args.command == "search"
             and engine.effective_ranking(conn, args.ranking)[0] == "keyword"
@@ -262,7 +283,7 @@ def main(argv: list[str] | None = None) -> int:
                 identity.id,
                 vector,
                 max(1, args.top_k),
-                patterns.all_of(patterns.PathFilter(args.scope), patterns.PathFilter(args.glob)),
+                patterns.all_of(scope, patterns.PathFilter(args.scope), patterns.PathFilter(args.glob)),
                 query=args.query,
                 ranking=ranking,
             )
@@ -283,7 +304,12 @@ def main(argv: list[str] | None = None) -> int:
             "root": str(root),
             "model": args.model,
             "index_id": identity.id,
-            **({"scope": args.scope} if args.scope else {}),
+            **({"scope": scope.globs} if scope else {}),
+            **(
+                {"result_scope": patterns.PathFilter(args.scope).globs}
+                if args.command != "index" and args.scope
+                else {}
+            ),
             "results": results,
             "index": stats,
         }

@@ -370,15 +370,6 @@ def test_scope_setting_keeps_files_from_the_embedding_server(plugin, digests):
     assert _sent(plugin) and all("do-not-send-this" not in t for t in _sent(plugin))
 
 
-def test_scope_argument_overrides_the_setting_and_narrowing_removes_chunks(plugin, digests):
-    _secret_folder(plugin)
-    wide = _call(plugin, {"query": "token"}, settings={"scope": "*.md,*.py"})
-    assert {r["path"] for r in wide["results"]} == {"plan.md", "secret.py"}
-    narrow = _call(plugin, {"query": "token", "scope": "*.md"}, settings={"scope": "*.md,*.py"})
-    assert narrow["index"]["removed_files"] == 1 and {r["path"] for r in narrow["results"]} == {"plan.md"}
-    assert narrow["scope"] == ["*.md"]
-
-
 def test_cli_and_plugin_build_the_same_index_for_the_same_settings(plugin, loopback, tmp_path, capsys):
     import sqlite3
 
@@ -411,30 +402,70 @@ def test_plugin_says_when_the_digest_was_not_checked(plugin, digests):
     assert "digest not checked" in _scout(plugin, "doctor")
 
 
-def test_plugin_never_logs_or_returns_credentials_from_the_address(plugin, monkeypatch, caplog):
-    (plugin.work / "a.md").write_text("alpha", encoding="utf-8")
-    monkeypatch.setattr(plugin.embeddings, "embed_texts", REAL_EMBED_TEXTS)  # the real HTTP client
-    caplog.set_level("DEBUG")
-    out = _call(plugin, {"query": "alpha"}, settings={"base_url": "http://user:s3cret@127.0.0.1:9/v1"})
-    report = _scout(plugin, "doctor")
-    assert "error" in out and "cannot reach" in out["error"]
-    assert "s3cret" not in json.dumps(out) and "s3cret" not in report and "s3cret" not in caplog.text
+def _plugin_chunk_paths(plugin):
+    import sqlite3
+
+    conn = sqlite3.connect(plugin.work.parent / "data" / "index.db")
+    try:
+        return sorted({row[0] for row in conn.execute("SELECT path FROM chunks")})
+    finally:
+        conn.close()
 
 
-def test_plugin_similar_respects_scope_and_doctor_shows_it(plugin, digests):
+def test_a_scope_argument_narrows_results_but_never_changes_the_index(plugin, digests):
     _secret_folder(plugin)
-    _call(plugin, {"query": "plan"})  # index everything first
-    out = _call(plugin, {"text": "API token", "scope": "*.md"}, tool="scout_similar")
+    _call(plugin, {"query": "plan"})  # no scope setting: everything indexed
+    before = _plugin_chunk_paths(plugin)
+    out = _call(plugin, {"query": "token", "scope": "*.md"})
+    assert [r["path"] for r in out["results"]] == ["plan.md"] and out["result_scope"] == ["*.md"]
+    assert out["index"]["removed_files"] == 0 and _plugin_chunk_paths(plugin) == before == ["plan.md", "secret.py"]
+    assert "scope" not in out  # no stored scope
+
+
+def test_a_wider_scope_argument_never_indexes_beyond_the_setting(plugin, digests):
+    _secret_folder(plugin)
+    settings = {"scope": "*.md"}
+    _call(plugin, {"query": "plan"}, settings=settings)
+    plugin.calls.clear()
+    for scope in ("*.py", "*"):
+        out = _call(plugin, {"query": "token", "scope": scope}, settings=settings)
+        assert all(r["path"] != "secret.py" for r in out["results"]) and out["scope"] == ["*.md"]
+        assert out["index"]["indexed_files"] == 0
+    assert plugin.calls == [] or all("do-not-send-this" not in t for t in _sent(plugin))
+    assert _plugin_chunk_paths(plugin) == ["plan.md"]
+
+
+def test_plugin_similar_respects_the_setting_and_the_argument_and_doctor_shows_the_setting(plugin, digests):
+    _secret_folder(plugin)
+    (plugin.work / "more.txt").write_text("more about the backup plan", encoding="utf-8")
+    settings = {"scope": "*.md,*.txt"}
+    out = _call(plugin, {"text": "API token backup"}, settings=settings, tool="scout_similar")
+    assert {r["path"] for r in out["results"]} == {"plan.md", "more.txt"}
+    out = _call(plugin, {"text": "API token backup", "scope": "*.md"}, settings=settings, tool="scout_similar")
     assert [r["path"] for r in out["results"]] == ["plan.md"]
-    ctx = FakeCtx({"scope": "*.md"})
+    assert _plugin_chunk_paths(plugin) == ["more.txt", "plan.md"]
+    ctx = FakeCtx(settings)
     plugin.register(ctx)
-    assert "Scope: only *.md" in ctx.commands["scout"]("doctor")
+    assert "Scope: only *.md, *.txt" in ctx.commands["scout"]("doctor")
 
 
-def test_plugin_warns_that_login_details_are_ignored(plugin, digests, caplog):
+def test_plugin_never_shows_logs_or_stores_login_details(plugin, monkeypatch, caplog, loopback):
+    user, password = "zq-user-7731", "zq-pass-9902"
     (plugin.work / "a.md").write_text("alpha", encoding="utf-8")
-    caplog.set_level("WARNING")
-    out = _call(plugin, {"query": "alpha"}, settings={"base_url": "http://user:s3cret@127.0.0.1:11434/v1"})
-    assert "login details" in out["note"] and "s3cret" not in json.dumps(out)
-    assert "login details" in caplog.text and "s3cret" not in caplog.text
-    assert all(kwargs["base_url"] == "http://127.0.0.1:11434/v1" for _, kwargs in plugin.calls)
+    caplog.set_level("DEBUG")
+    monkeypatch.setattr(plugin.embeddings, "embed_texts", REAL_EMBED_TEXTS)  # the real HTTP client
+    plugin._DIGEST_CACHE.clear()
+    url = loopback["url"].replace("http://", f"http://{user}:{password}@")
+    good = _call(plugin, {"query": "alpha"}, settings={"base_url": url})
+    assert good["results"] and "login details" in good["note"]
+    down = _call(plugin, {"query": "alpha"}, settings={"base_url": f"http://{user}:{password}@127.0.0.1:9/v1"})
+    assert "cannot reach" in down["error"]
+    ctx = FakeCtx({"base_url": url})
+    plugin.register(ctx)
+    texts = [json.dumps(good), json.dumps(down), ctx.commands["scout"]("doctor"), ctx.commands["scout"]("status")]
+    texts.append(caplog.text)
+    assert "login details" in caplog.text
+    raw = (plugin.work.parent / "data" / "index.db").read_bytes()
+    for secret in (user, password):
+        assert all(secret not in text for text in texts) and secret.encode() not in raw
+    assert set(loopback["auth"]) == {None}

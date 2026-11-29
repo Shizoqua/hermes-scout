@@ -698,7 +698,22 @@ def test_the_sql_keyword_filter_selects_the_same_files_as_path_filter(tmp_path, 
     engine.update_index(conn, tmp_path, ident(), toy_embed, files)
     stored = {r[0] for r in conn.execute("SELECT path FROM files")}
     assert stored == set(paths)
-    for pattern in ["*.md", "*.MD", "docs/*", "docs/**", "docs/", "**/*.py", "src/**/*.PY", "*", "d*/b.md", "?.md"]:
+    for pattern in [
+        "*.md",
+        "*.MD",
+        "docs/*",
+        "docs/**",
+        "docs/",
+        "**/*.py",
+        "src/**/*.PY",
+        "*",
+        "d*/b.md",
+        "?.md",
+        "./docs/",
+        "./*.md",
+        "docs\\*.md",
+        "src\\**\\*.PY",
+    ]:
         wanted = {p for p in stored if patterns.PathFilter([pattern]).matches(p)}
         found = engine.search(
             conn, tmp_path, ident().id, None, 50, patterns.PathFilter([pattern]), query="zebra", ranking="keyword"
@@ -725,3 +740,85 @@ def test_symlinks_inside_scope_are_never_followed(tmp_path, opened):
     found = [p.relative_to(root).as_posix() for p in engine.iter_files(root, scope=patterns.PathFilter(["docs/"]))]
     assert found == ["docs/plan.md"]
     assert set(opened) <= {"plan.md"}
+
+
+# --- 0.6.0 scope policy, on-disk removal and pattern spellings -----------------------------------
+
+
+def test_clear_removes_the_text_from_the_database_file(tmp_path):
+    db = tmp_path / "index.db"
+    root, other = tmp_path / "f", tmp_path / "g"
+    write(root / "s.py", "TOKEN = 'zqsecretvalue4417'")
+    write(other / "x.md", "another folder keeps the keyword index in use")
+    conn = sqlite3.connect(db)
+    engine.ensure_schema(conn)
+    engine.update_index(conn, other, ident(), toy_embed, list(engine.iter_files(other)))
+    engine.update_index(conn, root, ident(), toy_embed, list(engine.iter_files(root)))
+    assert b"zqsecretvalue4417" in db.read_bytes()
+    engine.clear_index(conn, root)
+    conn.close()
+    assert b"zqsecretvalue4417" not in db.read_bytes()
+
+
+def test_narrowing_is_a_logical_delete_until_clear(tmp_path):
+    db = tmp_path / "index.db"
+    root = _scoped_folder(tmp_path / "root")
+    conn = sqlite3.connect(db)
+    engine.ensure_schema(conn)
+    engine.update_index(conn, root, ident(), toy_embed, list(engine.iter_files(root)))
+    engine.update_index(
+        conn, root, ident(), toy_embed, list(engine.iter_files(root, scope=patterns.PathFilter(["*.md"])))
+    )
+    searchable = conn.execute("SELECT COUNT(*) FROM chunks WHERE text LIKE '%do-not-send-this%'").fetchone()[0]
+    keyword = conn.execute("SELECT COUNT(*) FROM chunks_fts WHERE chunks_fts MATCH 'API_TOKEN'").fetchone()[0]
+    assert searchable == keyword == 0  # gone from the searchable index (the bytes may remain until clear)
+    engine.clear_index(conn, root)
+    conn.close()
+    assert b"do-not-send-this" not in db.read_bytes()
+
+
+def test_the_stored_scope_is_per_folder_and_survives_clear(tmp_path, conn):
+    one, two = tmp_path / "one", tmp_path / "two"
+    assert engine.stored_scope(conn, one) == []
+    engine.set_stored_scope(conn, one, ["*.md", "docs/"])
+    assert engine.stored_scope(conn, one) == ["*.md", "docs/"] and engine.stored_scope(conn, two) == []
+    assert engine.stored_scopes(conn) == {str(one): ["*.md", "docs/"]}
+    engine.clear_index(conn, one)
+    assert engine.stored_scope(conn, one) == ["*.md", "docs/"]  # a privacy policy, not index content
+    engine.set_stored_scope(conn, one, [])
+    assert engine.stored_scopes(conn) == {}
+
+
+@pytest.mark.parametrize(
+    ("pattern", "path", "expected"),
+    [
+        ("./docs/", "docs/a.md", True),
+        ("./*.md", "a.md", True),
+        ("./*.md", "docs/a.md", True),
+        ("docs\\*.md", "docs/a.md", True),
+        ("docs\\**\\*.md", "docs/deep/a.md", True),
+        (".\\docs\\", "docs/deep/a.md", True),
+        ("./docs/", "src/a.md", False),
+    ],
+)
+def test_leading_dot_slash_and_windows_separators_mean_the_same_pattern(pattern, path, expected):
+    assert patterns.PathFilter([pattern]).matches(path) is expected
+
+
+def test_symlinks_are_never_stored_or_sent(tmp_path, conn):
+    root, outside = tmp_path / "root", tmp_path / "outside"
+    write(outside / "secret.md", "zq-outside-root-text")
+    write(root / "docs" / "plan.md", "inside")
+    write(root / "private" / "hidden.md", "zq-outside-scope-text")
+    try:
+        (root / "docs" / "a.md").symlink_to(outside / "secret.md")
+        (root / "docs" / "b.md").symlink_to(root / "private" / "hidden.md")
+        (root / "docs" / "c").symlink_to(outside, target_is_directory=True)
+    except OSError:
+        pytest.skip("this system cannot create symlinks")
+    embedder = CountingEmbedder()
+    files = list(engine.iter_files(root, scope=patterns.PathFilter(["docs/"])))
+    engine.update_index(conn, root, ident(), embedder, files)
+    stored = " ".join(r[0] for r in conn.execute("SELECT text FROM chunks"))
+    assert "zq-outside" not in stored and all("zq-outside" not in t for t in embedder.texts)
+    assert [r[0] for r in conn.execute("SELECT path FROM files")] == ["docs/plan.md"]

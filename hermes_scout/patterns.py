@@ -50,6 +50,13 @@ def glob_to_regex(pattern: str) -> str:
     return "".join(out)
 
 
+def _normalize_glob(raw: str) -> str:
+    glob = raw.strip().replace("\\", "/")
+    while glob.startswith("./"):
+        glob = glob[2:]
+    return glob
+
+
 def _compile(pattern: str) -> re.Pattern[str]:
     """A pattern with a ``/`` before its end is anchored to its base folder; one without matches a
     name at any depth."""
@@ -113,11 +120,13 @@ class PathFilter:
     """Search filter from comma-separated globs such as ``*.md``, ``docs/`` or ``src/**/*.py``.
 
     A path matches when any glob matches it. A glob ending in ``/`` means everything in that folder.
+    Backslashes are read as ``/`` and a leading ``./`` is dropped, so ``./docs/`` and ``docs\\*.md``
+    (Windows spelling) mean ``docs/`` and ``docs/*.md``.
     """
 
     def __init__(self, spec: str | list[str] | None):
         parts = spec if isinstance(spec, list) else str(spec or "").split(",")
-        self.globs = [p.strip() for p in parts if p and p.strip()]
+        self.globs = [g for g in (_normalize_glob(p) for p in parts if p) if g]
         self._regexes = [_compile(g + "**" if g.endswith("/") else g) for g in self.globs]
 
     def __bool__(self) -> bool:
