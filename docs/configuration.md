@@ -48,15 +48,29 @@ Line numbers in results count lines of the extracted text, not lines of the orig
 
 ## What is indexed: the stored scope
 
-A folder's **stored scope** is the one policy that decides what is indexed. Only two things set it:
+A folder's **stored scope** is the one policy that decides what is indexed. It is kept in the index
+file, one per folder, together with who set it. Only two things set it:
 
 | Where | How to set it | How to remove it |
 |---|---|---|
-| Command line | `hermes-scout index FOLDER --scope '*.md' --scope 'docs/'` (stored per folder in the index file) | `hermes-scout index FOLDER --clear-scope` |
-| Hermes plugin | the `scope` setting (applies to every folder) | empty the setting |
+| Command line | `hermes-scout index FOLDER --scope '*.md' --scope 'docs/'` | `hermes-scout index FOLDER --clear-scope` |
+| Hermes plugin | the `scope` setting, written as the stored scope of each folder the plugin indexes | empty the setting (removes the scopes it wrote) |
+
+The command line and the plugin never undo each other's index runs on the same index file (for
+example, with `--index` pointing at the plugin's file):
+
+- With the `scope` setting empty, the plugin follows the folder's stored scope.
+- A command-line search without `index --scope` follows the stored scope, whoever set it.
+- `index --scope` replaces a scope the plugin wrote, and says so.
+- If the folder's stored scope was set by the command line and differs from the plugin's `scope`
+  setting, the plugin refuses to index that folder and says how to settle it. `doctor` shows each
+  folder's stored scope, who set it, and any such conflict.
 
 Patterns are matched against paths relative to the folder. `./docs/` means `docs/`, and Windows
-backslashes (`docs\*.md`) mean `/`.
+backslashes (`docs\*.md`) mean `/`. **Matching is case-sensitive on every operating system**,
+including Windows and macOS, where file names usually are not: `*.md` does not match `NOTES.MD`, so
+list both spellings (`--scope '*.md' --scope '*.MD'`) if your files use both. The same holds for
+`glob` and for `--scope` on `search` and `similar`.
 
 - **Before reading.** The scope is checked on a file's path before the file is opened, so a file
   outside it is never read, stored or sent to the embeddings server. Symlinks are never followed.

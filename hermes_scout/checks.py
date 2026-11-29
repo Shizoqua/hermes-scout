@@ -62,17 +62,28 @@ def run_checks(
             )
         checks.append(Check(True, "Model", detail))
 
-    if scope is not None:  # the plugin: one stored scope, the `scope` setting
+    records = engine.scope_records(conn)
+    stored = "; ".join(
+        f"{root}: {', '.join(globs)} ({engine.SCOPE_SOURCES[source]})"
+        for root, (globs, source) in sorted(records.items())
+    )
+    if scope is not None:  # the plugin: its `scope` setting, written as each folder's stored scope
         if scope:
-            detail = f"only {', '.join(scope)}; other files are never read or sent to the embeddings server"
+            detail = f"setting: only {', '.join(scope)}; other files are never read or sent to the embeddings server"
         else:
-            detail = "every eligible file (set the scope setting to index only some)"
-        checks.append(Check(True, "Scope", detail))
-    if folder_scopes:  # the command line: a stored scope per folder, set by `index --scope`
-        stored = engine.stored_scopes(conn)
+            detail = "setting: empty (each folder's stored scope applies; with none, every eligible file)"
         if stored:
-            detail = "; ".join(f"{root}: {', '.join(globs)}" for root, globs in sorted(stored.items()))
-            detail += " (other files in these folders are never read or sent to the embeddings server)"
+            detail += f". Stored per folder: {stored}"
+        conflicts = [root for root, (globs, source) in records.items() if scope and source == "cli" and globs != scope]
+        if conflicts:
+            detail += (
+                f". {len(conflicts)} folder(s) have a stored scope that differs from the scope setting, so the "
+                "plugin will not index them until they match: " + ", ".join(sorted(conflicts))
+            )
+        checks.append(Check(not conflicts, "Scope", detail))
+    if folder_scopes:  # the command line: each folder's stored scope and who set it
+        if stored:
+            detail = stored + " (other files in these folders are never read or sent to the embeddings server)"
         else:
             detail = "no folder has a stored scope; every eligible file is indexed (set one with index --scope)"
         checks.append(Check(True, "Scope", detail))

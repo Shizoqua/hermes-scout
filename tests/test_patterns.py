@@ -74,3 +74,11 @@ def test_path_filter(spec, path, expected):
 def test_empty_path_filter_is_falsy_and_keeps_its_globs():
     assert not patterns.PathFilter(" , ")
     assert patterns.PathFilter("*.md, docs/").globs == ["*.md", "docs/"]
+
+
+def test_scope_and_glob_matching_is_case_sensitive_on_every_system():
+    from hermes_scout.patterns import PathFilter
+
+    assert PathFilter(["*.md"]).matches("notes.md") and not PathFilter(["*.md"]).matches("NOTES.MD")
+    assert not PathFilter(["docs/"]).matches("Docs/a.md")
+    assert PathFilter(["*.md", "*.MD"]).matches("NOTES.MD")

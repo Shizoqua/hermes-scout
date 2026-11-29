@@ -40,7 +40,11 @@ the settings they were built with; run `clear` to remove their text from the ind
 ### Added
 
 - A stored scope limits what is indexed: `hermes-scout index FOLDER --scope '*.md'` (kept per
-  folder; `--clear-scope` removes it) or the plugin's `scope` setting. It is checked on the file's
+  folder; `--clear-scope` removes it) or the plugin's `scope` setting, which is written as the
+  stored scope of each folder it indexes. Each folder has one stored scope, recording who set it, so
+  the command line and the plugin never undo each other on the same index file: if they disagree,
+  the plugin refuses to index that folder and `doctor` shows the conflict. Patterns are
+  case-sensitive on every operating system. It is checked on the file's
   path before the file is opened, so files outside it are never read, stored or sent to the
   embeddings server. Narrowing it filters results at once and removes the excluded entries from the
   searchable index on the next index run; widening needs an index run before new files appear.
@@ -78,6 +82,11 @@ the settings they were built with; run `clear` to remove their text from the ind
   words left after filler-word removal appear in it.
 - The screenshots are labelled illustrative: they are drawn from real output, not screen captures.
 - A development log for this release is in `docs/dev-notes/0.6.0.md`.
+
+### Planned
+
+- A `compact` step (FTS5 `optimize` and VACUUM without clearing an index) may come later, to remove
+  logically deleted text from the index file without re-embedding.
 
 ## [0.5.0] - 2026-11-24
 

@@ -95,7 +95,7 @@ CREATE TABLE IF NOT EXISTS chunks (
     text TEXT NOT NULL, vec BLOB NOT NULL, norm REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS chunks_by_file ON chunks (root, model, path);
-CREATE TABLE IF NOT EXISTS scopes (root TEXT PRIMARY KEY, globs TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS scopes (root TEXT PRIMARY KEY, globs TEXT NOT NULL, source TEXT NOT NULL DEFAULT 'cli');
 CREATE TABLE IF NOT EXISTS partitions (
     root TEXT NOT NULL, index_id TEXT NOT NULL, model TEXT NOT NULL, base_url TEXT NOT NULL,
     chunk_chars INTEGER NOT NULL, chunker_version INTEGER NOT NULL, model_revision TEXT,
@@ -163,6 +163,8 @@ _WORD = re.compile(r"\w+", re.UNICODE)
 
 def ensure_schema(conn: sqlite3.Connection) -> None:
     conn.executescript(_SCHEMA)
+    if "source" not in {row[1] for row in conn.execute("PRAGMA table_info(scopes)")}:
+        conn.execute("ALTER TABLE scopes ADD COLUMN source TEXT NOT NULL DEFAULT 'cli'")  # a pre-release index
     try:
         with conn:
             conn.execute(
@@ -217,20 +219,45 @@ def other_partitions(conn: sqlite3.Connection, root: Path | None, current_id: st
     return [p for p in index_overview(conn) if p["index_id"] != current_id and (root is None or p["root"] == str(root))]
 
 
+SCOPE_SOURCES = {"cli": "set by hermes-scout index --scope", "plugin": "set by the plugin's scope setting"}
+
+
 def stored_scope(conn: sqlite3.Connection, root: Path) -> list[str]:
-    """The folder's stored indexing scope (set by ``hermes-scout index --scope``); empty means every
-    eligible file. Only this policy decides what is indexed; a search's own scope narrows its results."""
-    row = conn.execute("SELECT globs FROM scopes WHERE root = ?", (str(root),)).fetchone()
-    return [str(g) for g in json.loads(row[0])] if row else []
+    """The folder's stored indexing scope; empty means every eligible file. It is the one policy that
+    decides what is indexed (see ``scope_record`` for who set it); a search's own scope only narrows
+    its results."""
+    record = scope_record(conn, root)
+    return record[0] if record else []
 
 
-def set_stored_scope(conn: sqlite3.Connection, root: Path, globs: list[str]) -> None:
-    """Replace the folder's stored scope; an empty list removes it. The next index run applies it."""
+def scope_record(conn: sqlite3.Connection, root: Path) -> tuple[list[str], str] | None:
+    """The folder's stored scope and who set it: ``"cli"`` (``index --scope``) or ``"plugin"`` (the
+    plugin's ``scope`` setting); ``None`` when there is none."""
+    row = conn.execute("SELECT globs, source FROM scopes WHERE root = ?", (str(root),)).fetchone()
+    return ([str(g) for g in json.loads(row[0])], str(row[1])) if row else None
+
+
+def set_stored_scope(conn: sqlite3.Connection, root: Path, globs: list[str], source: str = "cli") -> None:
+    """Replace the folder's stored scope, recording who set it; an empty list removes it. The next
+    index run applies it."""
+    if source not in SCOPE_SOURCES:
+        raise ValueError(f"source must be one of {', '.join(SCOPE_SOURCES)}")
     with conn:
         if globs:
-            conn.execute("INSERT OR REPLACE INTO scopes (root, globs) VALUES (?, ?)", (str(root), json.dumps(globs)))
+            conn.execute(
+                "INSERT OR REPLACE INTO scopes (root, globs, source) VALUES (?, ?, ?)",
+                (str(root), json.dumps(globs), source),
+            )
         else:
             conn.execute("DELETE FROM scopes WHERE root = ?", (str(root),))
+
+
+def scope_records(conn: sqlite3.Connection) -> dict[str, tuple[list[str], str]]:
+    """Every folder's stored scope and who set it."""
+    return {
+        str(root): ([str(g) for g in json.loads(globs)], str(source))
+        for root, globs, source in conn.execute("SELECT root, globs, source FROM scopes")
+    }
 
 
 def stored_scopes(conn: sqlite3.Connection) -> dict[str, list[str]]:

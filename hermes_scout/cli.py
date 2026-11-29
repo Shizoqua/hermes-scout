@@ -238,7 +238,16 @@ def main(argv: list[str] | None = None) -> int:
         # Only `index --scope` / `--clear-scope` change the folder's stored scope. A search's --scope
         # narrows its own results and never changes what is indexed.
         if args.command == "index" and (args.scope or args.clear_scope):
-            engine.set_stored_scope(conn, root, patterns.PathFilter(args.scope).globs)
+            wanted = patterns.PathFilter(args.scope).globs
+            previous = engine.scope_record(conn, root)
+            if previous and previous[0] != wanted:
+                what = "removes" if not wanted else f"{', '.join(wanted)} replaces"
+                print(
+                    f"note: {what} the stored scope {', '.join(previous[0])} "
+                    f"({engine.SCOPE_SOURCES[previous[1]]}) for {root}",
+                    file=sys.stderr,
+                )
+            engine.set_stored_scope(conn, root, wanted)
         scope = patterns.PathFilter(engine.stored_scope(conn, root))
         files = list(
             engine.iter_files(

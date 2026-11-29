@@ -140,21 +140,27 @@ def _prepare(ctx: Any, args: dict[str, Any], *, keyword_only: bool = False) -> P
     if blocked := _read_blocked(root):
         return {"error": blocked}
     endpoint = _Endpoint(ctx)
-    # Only the `scope` setting (the stored policy) decides what is indexed. A `scope` argument narrows
-    # this call's results and never deletes, re-indexes or widens anything.
-    scope = patterns.PathFilter(_setting(ctx, "scope"))
-    files = list(
-        engine.iter_files(
-            root,
-            max_files=_setting(ctx, "max_files"),
-            max_file_bytes=_setting(ctx, "max_file_kb") * 1024,
-            is_blocked=_read_blocked,
-            respect_gitignore=_setting(ctx, "respect_gitignore"),
-            read_documents=_setting(ctx, "read_documents"),
-            scope=scope,
-        )
-    )
     conn = _connect()
+    try:
+        scope_or_error = _folder_scope(conn, root, patterns.PathFilter(_setting(ctx, "scope")).globs)
+        if isinstance(scope_or_error, str):
+            conn.close()
+            return {"error": scope_or_error}
+        scope = patterns.PathFilter(scope_or_error)
+        files = list(
+            engine.iter_files(
+                root,
+                max_files=_setting(ctx, "max_files"),
+                max_file_bytes=_setting(ctx, "max_file_kb") * 1024,
+                is_blocked=_read_blocked,
+                respect_gitignore=_setting(ctx, "respect_gitignore"),
+                read_documents=_setting(ctx, "read_documents"),
+                scope=scope,
+            )
+        )
+    except BaseException:
+        conn.close()
+        raise
     identity = endpoint.identity
     try:
         if keyword_only and engine.has_keyword_index(conn) and engine.has_partition(conn, root, identity.id):
@@ -173,6 +179,34 @@ def _prepare(ctx: Any, args: dict[str, Any], *, keyword_only: bool = False) -> P
     if narrowed:
         stats["result_scope"] = narrowed.globs
     return root, endpoint, patterns.all_of(scope, narrowed, glob), conn, stats
+
+
+def _folder_scope(conn: sqlite3.Connection, root: Path, setting: list[str]) -> list[str] | str:
+    """The folder's one stored scope, reconciled with the plugin's ``scope`` setting, or an error.
+
+    A folder has one stored scope in the index file, which the command line (``index --scope``) and
+    this setting share, so neither silently undoes the other's index runs:
+
+    * setting empty: the folder's stored scope applies (one the setting wrote earlier is removed);
+    * setting set: it is written as the folder's stored scope, unless the command line set a
+      different one; then nothing is indexed and the error says how to settle it.
+
+    A ``scope`` tool argument is not involved: it only narrows one call's results."""
+    record = engine.scope_record(conn, root)
+    if not setting:
+        if record and record[1] == "plugin":
+            engine.set_stored_scope(conn, root, [], source="plugin")
+            return []
+        return record[0] if record else []
+    if record and record[1] == "cli" and record[0] != setting:
+        return (
+            f"{root} has a stored scope ({', '.join(record[0])}, {engine.SCOPE_SOURCES['cli']}) that differs "
+            f"from the plugin's scope setting ({', '.join(setting)}); nothing was indexed. Make them match, "
+            f"or remove the folder's stored scope with `hermes-scout index {root} --clear-scope`."
+        )
+    if record != (setting, "plugin"):
+        engine.set_stored_scope(conn, root, setting, source="plugin")
+    return setting
 
 
 def _top_k(ctx: Any, args: dict[str, Any]) -> int:

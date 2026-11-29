@@ -446,7 +446,7 @@ def test_plugin_similar_respects_the_setting_and_the_argument_and_doctor_shows_t
     assert _plugin_chunk_paths(plugin) == ["more.txt", "plan.md"]
     ctx = FakeCtx(settings)
     plugin.register(ctx)
-    assert "Scope: only *.md, *.txt" in ctx.commands["scout"]("doctor")
+    assert "Scope: setting: only *.md, *.txt" in ctx.commands["scout"]("doctor")
 
 
 def test_plugin_never_shows_logs_or_stores_login_details(plugin, monkeypatch, caplog, loopback):
@@ -469,3 +469,65 @@ def test_plugin_never_shows_logs_or_stores_login_details(plugin, monkeypatch, ca
     for secret in (user, password):
         assert all(secret not in text for text in texts) and secret.encode() not in raw
     assert set(loopback["auth"]) == {None}
+
+
+# --- 0.6.0: one stored scope per folder, shared by the command line and the plugin -------------
+
+
+def _shared(plugin, loopback, capsys, *argv):
+    """Run the command line on the plugin's own index file and loopback server."""
+    from hermes_scout import cli
+
+    db = plugin.work.parent / "data" / "index.db"
+    db.parent.mkdir(exist_ok=True)
+    code = cli.main([*argv, "--base-url", loopback["url"], "--index", str(db)])
+    out = capsys.readouterr()
+    return code, out.out + out.err
+
+
+def test_a_plugin_scope_never_undoes_a_cli_scope_on_the_same_index(plugin, digests, loopback, capsys):
+    _secret_folder(plugin)
+    settings = {"base_url": loopback["url"]}
+    code, out = _shared(plugin, loopback, capsys, "index", str(plugin.work), "--scope", "*.py")
+    assert code == 0 and _plugin_chunk_paths(plugin) == ["secret.py"]
+    plugin.calls.clear()  # the command line shares the stubbed embeddings client
+    refused = _call(plugin, {"query": "plan"}, settings=settings | {"scope": "*.md"})
+    assert (
+        "stored scope" in refused["error"] and "*.py" in refused["error"] and "hermes-scout index" in refused["error"]
+    )
+    assert _plugin_chunk_paths(plugin) == ["secret.py"] and plugin.calls == []
+    follows = _call(plugin, {"query": "token"}, settings=settings)  # no setting: the folder's stored scope applies
+    assert follows["scope"] == ["*.py"] and follows["index"]["removed_files"] == 0
+    assert _plugin_chunk_paths(plugin) == ["secret.py"]
+
+
+def test_a_cli_run_follows_and_reports_the_plugin_scope(plugin, digests, loopback, capsys):
+    _secret_folder(plugin)
+    settings = {"base_url": loopback["url"], "scope": "*.md"}
+    _call(plugin, {"query": "plan"}, settings=settings)
+    assert _plugin_chunk_paths(plugin) == ["plan.md"]
+    code, out = _shared(plugin, loopback, capsys, "search", "token", str(plugin.work), "--json")
+    payload = json.loads(out[out.index("{") :])
+    assert code == 0 and payload["scope"] == ["*.md"] and payload["index"]["removed_files"] == 0
+    code, out = _shared(plugin, loopback, capsys, "doctor")
+    assert "*.md (set by the plugin's scope setting)" in out
+    code, out = _shared(plugin, loopback, capsys, "index", str(plugin.work), "--scope", "*.py")
+    assert code == 0 and "replaces the stored scope *.md (set by the plugin's scope setting)" in out
+    refused = _call(plugin, {"query": "plan"}, settings=settings)
+    assert "error" in refused and _plugin_chunk_paths(plugin) == ["secret.py"]
+    report = _scout_with(plugin, settings, "doctor")
+    assert "*.py (set by hermes-scout index --scope)" in report and "differs from the scope setting" in report
+
+
+def test_emptying_the_plugin_setting_removes_the_scope_it_wrote(plugin, digests, loopback):
+    _secret_folder(plugin)
+    _call(plugin, {"query": "plan"}, settings={"scope": "*.md"})
+    assert _plugin_chunk_paths(plugin) == ["plan.md"]
+    out = _call(plugin, {"query": "plan"}, settings={"scope": ""})
+    assert "scope" not in out and _plugin_chunk_paths(plugin) == ["plan.md", "secret.py"]
+
+
+def _scout_with(plugin, settings, raw_args):
+    ctx = FakeCtx(settings)
+    plugin.register(ctx)
+    return ctx.commands["scout"](raw_args)

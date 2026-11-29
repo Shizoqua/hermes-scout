@@ -822,3 +822,12 @@ def test_symlinks_are_never_stored_or_sent(tmp_path, conn):
     stored = " ".join(r[0] for r in conn.execute("SELECT text FROM chunks"))
     assert "zq-outside" not in stored and all("zq-outside" not in t for t in embedder.texts)
     assert [r[0] for r in conn.execute("SELECT path FROM files")] == ["docs/plan.md"]
+
+
+def test_the_stored_scope_records_who_set_it(tmp_path, conn):
+    engine.set_stored_scope(conn, tmp_path, ["*.md"], source="plugin")
+    assert engine.scope_record(conn, tmp_path) == (["*.md"], "plugin")
+    engine.set_stored_scope(conn, tmp_path, ["*.py"])
+    assert engine.scope_record(conn, tmp_path) == (["*.py"], "cli")
+    engine.set_stored_scope(conn, tmp_path, [])
+    assert engine.scope_record(conn, tmp_path) is None
