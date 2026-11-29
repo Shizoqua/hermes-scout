@@ -90,9 +90,6 @@ that call's results, within the stored scope. They never delete, re-index or wid
 never change the stored scope: asking for `*.py` when the stored scope is `*.md` returns nothing,
 and reads no `.py` file.
 
-Index partitions for *other* settings (another model, chunk size or server) are not touched by a
-scope change.
-
 ## What removal leaves on disk
 
 Removing entries is a **logical deletion from the searchable index**: the rows are deleted and no
