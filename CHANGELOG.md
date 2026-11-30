@@ -24,7 +24,8 @@ the settings they were built with; run `clear` to remove their text from the ind
   "digest not checked" when no digest was available, and the index is kept. The plugin caches the
   digest for 5 minutes, so it may notice a re-pulled model up to 5 minutes later.
   An index built while no digest was known is rebuilt the first time one is known, so vectors from
-  different weights are never mixed.
+  different weights are never mixed. The lookup waits up to 5 seconds and retries once after a timeout or
+  dropped connection, so a slow moment does not trigger that rebuild.
 - A keyword search filtered to some files (`glob`) no longer misses their matches when more than
   1,000 stronger matches sit in other files: the filter is applied before the candidate limit.
 - Login details in the server address (`http://user:password@host/...`) broke every request and
@@ -62,7 +63,8 @@ the settings they were built with; run `clear` to remove their text from the ind
 - Results from `--json` and the tools include `index_id`, the stored index they came from.
 - A `package` CI job, on Linux, Windows and macOS, builds the sdist and wheel, installs each in a
   fresh environment, runs `hermes-scout --version` and `doctor` against a loopback server, and runs
-  the sdist's tests against the installed package (`scripts/check_install.py`).
+  the sdist's tests against the installed package (`scripts/check_install.py`), with their own
+  pytest temporary folder.
 - The benchmark workflow records the model digest after pulling it and fails if it differs from
   the pinned one (`nomic-embed-text:latest`, `0a109f422b47...`).
 

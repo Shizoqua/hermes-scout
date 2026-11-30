@@ -94,7 +94,14 @@ def check(artifact: Path, base_url: str, work: Path) -> None:
         ]
     )
     env = os.environ | {"SCOUT_TEST_INSTALLED": "1"}
-    _run([_bin(env_dir, "pytest"), "tests", "-q", "-s", "-p", "no:cacheprovider"], cwd=source, env=env)
+    # Keep pytest's temporary folders inside this run's own folder: the shared
+    # %TEMP%\pytest-of-<user> folder can be left unwritable by an earlier run or another tool.
+    basetemp = env_dir.parent / f"pytest-{env_dir.name}"
+    _run(
+        [_bin(env_dir, "pytest"), "tests", "-q", "-s", "-p", "no:cacheprovider", f"--basetemp={basetemp}"],
+        cwd=source,
+        env=env,
+    )
 
 
 def main(argv: list[str]) -> int:

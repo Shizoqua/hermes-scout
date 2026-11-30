@@ -176,7 +176,7 @@ def test_model_digest_reads_ollama_tags_with_and_without_latest():
     tags = {"models": [{"name": "nomic-embed-text:latest", "model": "nomic-embed-text:latest", "digest": "sha256:abc"}]}
     digest = embeddings.model_digest("http://localhost:11434/v1/", "nomic-embed-text", opener=_tags_opener(tags, seen))
     assert digest == "sha256:abc"
-    assert seen == [("GET", "http://localhost:11434/api/tags", 2.0)]
+    assert seen == [("GET", "http://localhost:11434/api/tags", 5.0)]
     assert embeddings.model_digest("http://x/v1", "nomic-embed-text:latest", opener=_tags_opener(tags)) == "sha256:abc"
     assert embeddings.model_digest("http://x/v1", "other", opener=_tags_opener(tags)) is None
 
@@ -203,4 +203,33 @@ def test_model_digest_without_v1_and_with_a_key():
         raise urllib.error.URLError("refused")
 
     assert embeddings.model_digest("http://host:8080/api-base", "m", api_key="k", opener=opener) is None
-    assert seen == [("http://host:8080/api-base/api/tags", "Bearer k")]
+    assert seen and set(seen) == {
+        ("http://host:8080/api-base/api/tags", "Bearer k")
+    }  # a refused connection is tried twice
+
+
+def test_model_digest_tries_again_after_a_timeout():
+    """A busy machine: the first lookup times out, the second answers. Without the retry the index
+    would be saved as "digest not checked" and rebuilt in full on the next run."""
+    tags = {"models": [{"name": "nomic-embed-text:latest", "digest": "sha256:abc"}]}
+    answers = [TimeoutError("slow"), tags]
+    calls = []
+
+    def opener(request, timeout):
+        calls.append(timeout)
+        return _tags_opener(answers.pop(0))(request, timeout)
+
+    assert embeddings.model_digest("http://x/v1", "nomic-embed-text", opener=opener) == "sha256:abc"
+    assert len(calls) == 2
+
+
+def test_model_digest_does_not_retry_an_http_error():
+    """A server without /api/tags answers 404: asking again would only slow every command down."""
+    calls = []
+
+    def opener(request, timeout):
+        calls.append(timeout)
+        raise urllib.error.HTTPError(request.full_url, 404, "Not Found", {}, None)
+
+    assert embeddings.model_digest("http://x/v1", "nomic-embed-text", opener=opener) is None
+    assert len(calls) == 1
