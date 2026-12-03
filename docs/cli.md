@@ -37,6 +37,16 @@ names such as `ERR_4291` puts exact matches first. Use `--ranking semantic` for 
 files not indexed yet). If Python's SQLite lacks full-text search (FTS5), the search falls
 back to meaning only and prints a one-line note.
 
+If the top results are near-copies of each other (overlapping chunks of one long document, or a
+point repeated across files), add `--diversity 0.5`. Results are then re-ranked with maximal
+marginal relevance (MMR): each next result is chosen for being relevant *and* unlike the ones
+already shown. Higher values spread results more; `0`, the default, leaves the ranking unchanged.
+`--ranking keyword` ignores it.
+
+```bash
+hermes-scout search "how do we handle backups" ~/notes --diversity 0.5
+```
+
 ## Find similar files
 
 ```bash
@@ -91,6 +101,7 @@ hermes-scout clear --all       # forget every index
 
 Scope and glob patterns are case-sensitive on every operating system: `*.md` does not match `NOTES.MD`.
 | `--ranking` (search) | (none) | `hybrid` |
+| `--diversity` (search) | (none) | `0`: off. 0 to 1; above 0, near-duplicate passages are spread out (MMR) |
 
 Exit codes: `0` success, `1` the embeddings server failed (or, for `doctor`, a check failed), `2` a
 usage problem, such as a folder or file that does not exist.

@@ -130,6 +130,17 @@ def test_search_ranking_flag(server, notes, tmp_path, capsys):
     assert code == 0 and "pasta.md" in out and "retries.md" not in out and "  -  " in out
 
 
+def test_search_diversity_flag(server, notes, tmp_path, capsys):
+    common = ("--base-url", server["url"], "--index", str(tmp_path / "index.db"), "--json")
+    code, out, _ = _run(capsys, "search", "rate limit", str(notes), "--diversity", "0.5", *common)
+    assert code == 0 and json.loads(out)["results"][0]["path"] == "retries.md"
+    for bad in ("1.5", "lots"):
+        with pytest.raises(SystemExit) as exit_info:
+            cli.main(["search", "x", str(notes), "--diversity", bad, *common])
+        assert exit_info.value.code == 2
+        assert "--diversity" in capsys.readouterr().err
+
+
 def test_similar_command(server, notes, tmp_path, capsys, monkeypatch):
     common = ("--in", str(notes), "--base-url", server["url"], "--index", str(tmp_path / "index.db"))
     code, out, _ = _run(capsys, "similar", "retries.md", *common, "--json")

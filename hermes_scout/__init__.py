@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import sqlite3
 import threading
 import time
@@ -35,6 +36,7 @@ DEFAULTS: dict[str, Any] = {
     "respect_gitignore": True,
     "read_documents": True,
     "ranking": "hybrid",
+    "diversity": 0.0,
 }
 # One indexing pass at a time: two concurrent first searches of a big folder would embed it twice.
 _INDEX_LOCK = threading.Lock()
@@ -51,6 +53,12 @@ def _setting(ctx: Any, key: str) -> Any:
         if isinstance(value, str):
             return value.strip().lower() not in ("false", "no", "off", "0", "")
         return default if value is None else bool(value)
+    if isinstance(default, float):  # a 0..1 fraction; out-of-range values are clamped
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            return default
+        return min(1.0, max(0.0, number)) if math.isfinite(number) else default
     if isinstance(default, int):
         try:
             return max(1, int(value))
@@ -234,7 +242,17 @@ def _search(ctx: Any, args: dict[str, Any]) -> dict[str, Any]:
     try:
         ranking, note = engine.effective_ranking(conn, ranking)
         vector = endpoint.embed([query])[0] if ranking != "keyword" else None
-        results = engine.search(conn, root, index_id, vector, top_k, path_filter, query=query, ranking=ranking)
+        results = engine.search(
+            conn,
+            root,
+            index_id,
+            vector,
+            top_k,
+            path_filter,
+            query=query,
+            ranking=ranking,
+            diversity=_setting(ctx, "diversity"),
+        )
     finally:
         conn.close()
     out = {

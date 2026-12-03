@@ -65,6 +65,7 @@ Edit them in the Desktop app (**Settings, Plugins, hermes-scout**) or with
 | `respect_gitignore` | `true` | Skip files and folders that `.gitignore` files in the searched folder ignore |
 | `read_documents` | `true` | Also index the text of PDF, Word, Excel, PowerPoint and OpenDocument files up to 20 MB |
 | `ranking` | `hybrid` | `hybrid`: meaning for questions, exact words first for code names like `ERR_4291`; `semantic`: meaning only; `keyword`: exact words only |
+| `diversity` | `0` | 0 to 1. Above 0, results are re-ranked with MMR (maximal marginal relevance) so near-duplicate passages do not crowd out different ones; higher spreads them more. Not used by `keyword` ranking |
 
 Works with Ollama, LM Studio, llama.cpp's server, vLLM and hosted OpenAI-compatible APIs.
 

@@ -14,7 +14,7 @@ import os
 import re
 import sqlite3
 import urllib.parse
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -158,6 +158,8 @@ NO_KEYWORD_NOTE = (
 _CODE_MEANING_WEIGHT = 0.25
 _CODE_TERM = re.compile(r"\d|_|-|[a-z][A-Z]|^[A-Z]{2,}$")
 _KEYWORD_CANDIDATES = 200
+# With diversity on, MMR picks the top_k results from this many times top_k of the best candidates.
+_MMR_POOL_FACTOR = 4
 _WORD = re.compile(r"\w+", re.UNICODE)
 
 
@@ -797,6 +799,7 @@ def search(
     *,
     query: str = "",
     ranking: str = "hybrid",
+    diversity: float = 0.0,
 ) -> list[dict[str, Any]]:
     """The ``top_k`` best chunks for a query, best first, limited to files ``path_filter`` matches.
 
@@ -805,9 +808,15 @@ def search(
     queries made only of code-like names (see ``looks_like_code``), merges both rankings with
     keywords leading (see ``fuse_scores``), so an exact name or error code comes first even when the
     embedding model blurs it. ``score`` is always the cosine similarity when there is a query vector.
+
+    ``diversity`` (0 to 1) re-ranks ``semantic`` and ``hybrid`` results with ``mmr`` so near-duplicate
+    chunks do not crowd each other out; 0, the default, keeps the ranking above unchanged. ``keyword``
+    ranking ignores it.
     """
     if ranking not in RANKINGS:
         raise ValueError(f"ranking must be one of {', '.join(RANKINGS)}")
+    if not 0.0 <= diversity <= 1.0:
+        raise ValueError("diversity must be between 0 and 1")
     if top_k < 1:
         return []
     vector = (
@@ -815,21 +824,33 @@ def search(
     )
     cosine = {row[0]: score for score, row in vector}
     if ranking == "semantic" or (ranking == "hybrid" and not looks_like_code(query)):
-        return [_result(row, score) for score, row in vector[:top_k]]
-    keyword = _keyword_ranking(conn, root, index_id, query, path_filter)
-    if ranking == "keyword":
-        return [_result(row, cosine.get(row[0])) for _, row in keyword[:top_k]]
-    rows = {row[0]: row for _, row in keyword} | {row[0]: row for _, row in vector}
-    best = fuse_scores(
-        [(score, row[0]) for score, row in vector], [(score, row[0]) for score, row in keyword], _CODE_MEANING_WEIGHT
-    )
-    return [_result(rows[rowid], cosine.get(rowid)) for rowid in best[:top_k]]
+        rows = {row[0]: row for _, row in vector}
+        relevance = [(score, row[0]) for score, row in vector]
+    else:
+        keyword = _keyword_ranking(conn, root, index_id, query, path_filter)
+        if ranking == "keyword":
+            return [_result(row, cosine.get(row[0])) for _, row in keyword[:top_k]]
+        rows = {row[0]: row for _, row in keyword} | {row[0]: row for _, row in vector}
+        relevance = fused_scores(
+            [(score, row[0]) for score, row in vector],
+            [(score, row[0]) for score, row in keyword],
+            _CODE_MEANING_WEIGHT,
+        )
+    if diversity > 0:
+        pool = relevance[: top_k * _MMR_POOL_FACTOR]
+        best = mmr(pool, _chunk_vectors(conn, [rowid for _, rowid in pool]), top_k, diversity)
+    else:
+        best = [rowid for _, rowid in relevance[:top_k]]
+    return [_result(rows[rowid], cosine.get(rowid)) for rowid in best]
 
 
-def fuse_scores(meaning: list[tuple[float, int]], keyword: list[tuple[float, int]], meaning_weight: float) -> list[int]:
+def fused_scores(
+    meaning: list[tuple[float, int]], keyword: list[tuple[float, int]], meaning_weight: float
+) -> list[tuple[float, int]]:
     """Relative score fusion: scale each list's scores to 0..1 (best is 1, worst is 0; all 1 when they
     are equal), weight meaning by ``meaning_weight`` and keywords by the rest, add the two for each id
-    (0 for a list it is missing from) and return the ids best first. Ties keep the meaning order."""
+    (0 for a list it is missing from) and return ``(fused score, id)`` best first. Ties keep the
+    meaning order."""
     fused: dict[int, float] = {}
     for ranked, weight in ((meaning, meaning_weight), (keyword, 1.0 - meaning_weight)):
         if not ranked:
@@ -838,7 +859,61 @@ def fuse_scores(meaning: list[tuple[float, int]], keyword: list[tuple[float, int
         for score, item in ranked:
             scaled = (score - low) / (high - low) if high > low else 1.0
             fused[item] = fused.get(item, 0.0) + weight * scaled
-    return sorted(fused, key=lambda item: fused[item], reverse=True)
+    return sorted(((score, item) for item, score in fused.items()), key=lambda pair: pair[0], reverse=True)
+
+
+def fuse_scores(meaning: list[tuple[float, int]], keyword: list[tuple[float, int]], meaning_weight: float) -> list[int]:
+    """The ids of ``fused_scores``, best first."""
+    return [item for _, item in fused_scores(meaning, keyword, meaning_weight)]
+
+
+def _chunk_vectors(conn: sqlite3.Connection, rowids: list[int]) -> dict[int, tuple[array.array[float], float]]:
+    """The stored vector and norm of each chunk in ``rowids`` (a small candidate pool)."""
+    out: dict[int, tuple[array.array[float], float]] = {}
+    if not rowids:
+        return out
+    marks = ",".join("?" * len(rowids))
+    for rowid, blob, norm in conn.execute(f"SELECT rowid, vec, norm FROM chunks WHERE rowid IN ({marks})", rowids):
+        vec = array.array("f")
+        vec.frombytes(blob)
+        out[rowid] = (vec, norm)
+    return out
+
+
+def _cosine(a: tuple[Sequence[float], float] | None, b: tuple[Sequence[float], float] | None) -> float:
+    """Cosine similarity of two ``(vector, norm)`` pairs; 0 when either is missing, empty or of another size."""
+    if a is None or b is None or not a[1] or not b[1] or len(a[0]) != len(b[0]):
+        return 0.0
+    return sum(x * y for x, y in zip(a[0], b[0], strict=True)) / (a[1] * b[1])
+
+
+def mmr(
+    relevance: list[tuple[float, int]],
+    vectors: Mapping[int, tuple[Sequence[float], float]],
+    top_k: int,
+    diversity: float,
+) -> list[int]:
+    """Maximal Marginal Relevance (Carbonell and Goldstein, 1998): pick ``top_k`` ids from
+    ``relevance`` (``(relevance, id)``, best first), each time taking the one that maximises
+    ``(1 - diversity) * relevance - diversity * (highest similarity to an id already picked)``.
+
+    ``vectors`` maps ids to ``(vector, norm)``; an id without one counts as unlike every other. With
+    ``diversity`` 0 this is the ``relevance`` order; ties go to the earlier, more relevant id.
+    """
+    weight = 1.0 - diversity
+    remaining = list(relevance)
+    closest = dict.fromkeys((item for _, item in remaining), 0.0)
+    picked: list[int] = []
+    while remaining and len(picked) < top_k:
+        best = max(
+            range(len(remaining)),
+            key=lambda i: (weight * remaining[i][0] - diversity * closest[remaining[i][1]], -i),
+        )
+        _, chosen = remaining.pop(best)
+        picked.append(chosen)
+        for _, item in remaining:
+            closest[item] = max(closest[item], _cosine(vectors.get(chosen), vectors.get(item)))
+    return picked
 
 
 def file_vector(
