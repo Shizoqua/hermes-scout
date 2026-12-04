@@ -70,7 +70,7 @@ config_schema:
     label: Ranking
     description: "hybrid (default): meaning for questions, exact words first for code names like ERR_4291. semantic: meaning only. keyword: exact words only"
   diversity:
-    type: str
-    default: "0"
+    type: float
+    default: 0
     label: Result diversity
     description: "0 to 1. Above 0, results are re-ranked (MMR) so near-duplicate passages do not crowd out different ones; higher spreads them more. 0 (default): off. Not used by keyword ranking"
