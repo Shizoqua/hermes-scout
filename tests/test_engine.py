@@ -435,6 +435,93 @@ def test_fuse_scores_handles_empty_and_flat_lists():
     assert engine.fuse_scores([(0.3, 1), (0.3, 2)], [(1.0, 2)], 0.75) == [2, 1]
 
 
+# ── result diversity (MMR) ──────────────────────────────────────────────────
+
+
+def _vectors(**named):
+    """``{id: (vector, norm)}`` from ids written as ``_1=[...]``."""
+    out = {}
+    for key, vec in named.items():
+        out[int(key.lstrip("_"))] = (vec, sum(v * v for v in vec) ** 0.5)
+    return out
+
+
+def test_mmr_without_diversity_keeps_the_relevance_order():
+    relevance = [(0.9, 1), (0.89, 2), (0.5, 3)]
+    vectors = _vectors(_1=[1.0, 0.0], _2=[1.0, 0.0], _3=[0.0, 1.0])
+    assert engine.mmr(relevance, vectors, 3, 0.0) == [1, 2, 3]
+    assert engine.mmr(relevance, vectors, 2, 0.0) == [1, 2]
+
+
+def test_mmr_moves_a_near_duplicate_below_a_different_passage():
+    relevance = [(0.9, 1), (0.89, 2), (0.5, 3)]
+    vectors = _vectors(_1=[1.0, 0.0], _2=[0.99, 0.01], _3=[0.0, 1.0])
+    assert engine.mmr(relevance, vectors, 2, 0.5) == [1, 3]
+    assert engine.mmr(relevance, vectors, 3, 0.5) == [1, 3, 2]
+
+
+def test_mmr_ties_go_to_the_more_relevant_id_and_missing_vectors_count_as_unlike():
+    assert engine.mmr([(0.5, 1), (0.5, 2)], {}, 2, 0.5) == [1, 2]
+    # 2 has no vector, so it is not penalised for resembling 1; 3 is a duplicate of 1.
+    relevance = [(0.9, 1), (0.6, 3), (0.6, 2)]
+    assert engine.mmr(relevance, _vectors(_1=[1.0, 0.0], _3=[1.0, 0.0]), 2, 0.5) == [1, 2]
+    assert engine.mmr([], {}, 3, 0.5) == []
+
+
+def test_mmr_with_full_diversity_still_starts_with_the_best_result():
+    relevance = [(0.9, 1), (0.8, 2), (0.1, 3)]
+    vectors = _vectors(_1=[1.0, 0.0], _2=[1.0, 0.0], _3=[0.0, 1.0])
+    assert engine.mmr(relevance, vectors, 2, 1.0) == [1, 3]
+
+
+def _duplicates(folder, conn):
+    write(folder / "a.md", "backup the database nightly to storage")
+    write(folder / "b.md", "backup the database nightly to storage")
+    write(folder / "c.md", "backup restore drill every quarter")
+    write(folder / "d.md", "boil the pasta in salted water")
+    engine.update_index(conn, folder, "toy", toy_embed, list(engine.iter_files(folder)))
+
+
+def test_search_diversity_spreads_results_over_different_passages(tmp_path, conn):
+    _duplicates(tmp_path, conn)
+    query = toy_embed(["backup database nightly"])[0]
+    plain = engine.search(conn, tmp_path, "toy", query, top_k=2)
+    assert {r["path"] for r in plain} == {"a.md", "b.md"}
+    assert engine.search(conn, tmp_path, "toy", query, top_k=2, diversity=0.0) == plain
+    diverse = engine.search(conn, tmp_path, "toy", query, top_k=2, diversity=0.5)
+    assert diverse[0] == plain[0] and diverse[1]["path"] == "c.md"
+    # The score is still the passage's similarity to the query.
+    assert diverse[1]["score"] == next(
+        r["score"] for r in engine.search(conn, tmp_path, "toy", query, top_k=4) if r["path"] == "c.md"
+    )
+
+
+def test_search_diversity_applies_to_hybrid_code_queries_and_not_to_keyword(tmp_path, conn):
+    write(tmp_path / "a.md", "ERR_4291 quota exhausted")
+    write(tmp_path / "b.md", "ERR_4291 quota exhausted")
+    # Longer, so it ranks below the duplicates both by meaning and by keywords.
+    write(tmp_path / "c.md", "ERR_4291 can also show up in the logs when an access token expired and must be renewed")
+    engine.update_index(conn, tmp_path, "toy", toy_embed, list(engine.iter_files(tmp_path)))
+    query = toy_embed(["ERR_4291"])[0]
+    plain = engine.search(conn, tmp_path, "toy", query, top_k=2, query="ERR_4291")
+    assert {r["path"] for r in plain} == {"a.md", "b.md"}
+    # Fused relevance is scaled so the weakest candidate scores 0, so a low diversity still prefers the
+    # exact duplicate here; a high one gives the slot to the different passage.
+    assert engine.search(conn, tmp_path, "toy", query, top_k=2, query="ERR_4291", diversity=0.3) == plain
+    diverse = engine.search(conn, tmp_path, "toy", query, top_k=2, query="ERR_4291", diversity=0.8)
+    assert {r["path"] for r in diverse} == {plain[0]["path"], "c.md"}
+    keyword = engine.search(conn, tmp_path, "toy", None, top_k=2, query="ERR_4291", ranking="keyword")
+    assert keyword == engine.search(
+        conn, tmp_path, "toy", None, top_k=2, query="ERR_4291", ranking="keyword", diversity=0.5
+    )
+
+
+@pytest.mark.parametrize("diversity", [-0.1, 1.5])
+def test_search_rejects_diversity_outside_0_to_1(tmp_path, conn, diversity):
+    with pytest.raises(ValueError, match="diversity must be between 0 and 1"):
+        engine.search(conn, tmp_path, "toy", [1.0], diversity=diversity)
+
+
 @pytest.mark.parametrize(
     "query,expected",
     [

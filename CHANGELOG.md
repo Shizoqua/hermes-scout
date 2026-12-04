@@ -6,6 +6,14 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Result diversity: a `diversity` setting and `--diversity` flag on `search` (0 to 1, default 0,
+  off). Above 0, `semantic` and `hybrid` results are re-ranked with maximal marginal relevance
+  (MMR) over the best `4 × top_k` candidates, so near-duplicate chunks no longer crowd out
+  different passages. Scores are unchanged: still each passage's similarity to the query.
+  `keyword` ranking ignores it (#37).
+
 ## [0.6.0] - 2026-11-29
 
 **Upgrading:** each folder is embedded once more the first time 0.6.0 indexes it. Indexes made by

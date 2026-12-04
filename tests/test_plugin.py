@@ -167,6 +167,25 @@ def _notes(plugin):
     return folder
 
 
+@pytest.mark.parametrize(
+    "setting,expected",
+    [(None, 0.0), ("0.4", 0.4), (0.7, 0.7), ("5", 1.0), ("-1", 0.0), ("lots", 0.0), ("nan", 0.0)],
+)
+def test_diversity_setting_reaches_the_search_and_is_clamped(plugin, monkeypatch, setting, expected):
+    _notes(plugin)
+    seen = []
+    real_search = plugin.engine.search
+
+    def spy(*args, **kwargs):
+        seen.append(kwargs["diversity"])
+        return real_search(*args, **kwargs)
+
+    monkeypatch.setattr(plugin.engine, "search", spy)
+    settings = {} if setting is None else {"diversity": setting}
+    out = _call(plugin, {"query": "rate limit", "path": "notes"}, settings)
+    assert out["results"] and seen == [expected]
+
+
 def test_search_rankings(plugin):
     _notes(plugin)
     out = _call(plugin, {"query": "pasta", "path": "notes", "ranking": "keyword"})

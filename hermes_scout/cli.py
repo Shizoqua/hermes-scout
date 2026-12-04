@@ -37,6 +37,17 @@ _RESULT_SCOPE_HELP = (
 )
 
 
+def _fraction(text: str) -> float:
+    """argparse type for a number from 0 to 1."""
+    try:
+        value = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a number: {text!r}") from None
+    if not 0.0 <= value <= 1.0:
+        raise argparse.ArgumentTypeError(f"must be between 0 and 1, got {text}")
+    return value
+
+
 def _parser() -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument(
@@ -87,6 +98,13 @@ def _parser() -> argparse.ArgumentParser:
         choices=engine.RANKINGS,
         default="hybrid",
         help="hybrid: meaning, exact words first for code names (default); semantic: meaning; keyword: words",
+    )
+    search.add_argument(
+        "--diversity",
+        type=_fraction,
+        default=0.0,
+        help="0 to 1: how strongly to spread results over different passages instead of near-duplicates "
+        "(default: 0, off; ignored by --ranking keyword)",
     )
     search.add_argument("--json", action="store_true", help="print the result as JSON")
 
@@ -295,6 +313,7 @@ def main(argv: list[str] | None = None) -> int:
                 patterns.all_of(scope, patterns.PathFilter(args.scope), patterns.PathFilter(args.glob)),
                 query=args.query,
                 ranking=ranking,
+                diversity=args.diversity,
             )
             head = {"query": args.query, "ranking": ranking}
             note = " ".join(n for n in (note, stale) if n) or None
