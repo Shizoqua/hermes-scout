@@ -98,10 +98,10 @@ hermes-scout clear --all       # forget every index
 | `--scope` on `index` | (none) | sets the folder's stored scope: only matching files are indexed from now on; `--clear-scope` removes it. See [the stored scope](configuration.md#what-is-indexed-the-stored-scope) |
 | `--scope` on `search`, `similar` | (none) | narrows that command's results only, within the stored scope; never changes the index |
 | `-g`, `--glob` | (none) | every indexed file; filters results only |
-
-Scope and glob patterns are case-sensitive on every operating system: `*.md` does not match `NOTES.MD`.
 | `--ranking` (search) | (none) | `hybrid` |
 | `--diversity` (search) | (none) | `0`: off. 0 to 1; above 0, near-duplicate passages are spread out (MMR) |
+
+Scope and glob patterns are case-sensitive on every operating system: `*.md` does not match `NOTES.MD`.
 
 Exit codes: `0` success, `1` the embeddings server failed (or, for `doctor`, a check failed), `2` a
 usage problem, such as a folder or file that does not exist.
