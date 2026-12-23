@@ -11,8 +11,8 @@ abstract: >-
   Questions in words are ranked by the cosine similarity of their embeddings; queries made only of
   code-like names are ranked by a weighted fusion of that similarity with SQLite full-text (BM25)
   scores.
-version: 0.6.0
-date-released: 2026-11-29
+version: 0.7.0
+date-released: 2026-12-23
 license: MIT
 repository-code: "https://github.com/Shizoqua/hermes-scout"
 url: "https://shizoqua.github.io/hermes-scout/"

@@ -20,7 +20,7 @@ from . import checks, embeddings, engine, patterns, schemas
 
 logger = logging.getLogger(__name__)
 
-__version__ = "0.6.0"
+__version__ = "0.7.0"
 
 PLUGIN_ID = "hermes-scout"
 API_KEY_ENV = "SCOUT_API_KEY"

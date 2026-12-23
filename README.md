@@ -484,7 +484,6 @@ The short version is below; [PRIVACY.md](PRIVACY.md) answers the common question
 
 - A published speed test on a large synthetic folder, next to the accuracy benchmark.
 - An optional setting that puts the best matches in front of the model before it answers.
-- Result diversity (MMR) so near-duplicate chunks do not crowd the top results.
 
 Ideas and bug reports are welcome in [Issues](https://github.com/Shizoqua/hermes-scout/issues).
 
