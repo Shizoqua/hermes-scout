@@ -1,6 +1,7 @@
 """The standalone ``hermes-scout`` command against a local stub embeddings server."""
 
 import json
+import re
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -85,6 +86,23 @@ def test_json_output_and_incremental_index(server, notes, tmp_path, capsys):
     assert code == 0
     assert result["index"]["indexed_files"] == 0 and result["index"]["reused_files"] == 2
     assert result["results"][0]["path"] == "retries.md"
+
+
+def test_json_result_format_is_stable(server, notes, tmp_path, capsys):
+    """Other tools read `search --json` (LeakDiff's Scout adapter among them): keep each result's
+    fields and their shapes unchanged, with and without diversity."""
+    base = ["search", "rate limit", str(notes), "--base-url", server["url"], "--index", str(tmp_path / "i.db")]
+    for extra in ([], ["--diversity", "0.5"]):
+        code, out, _ = _run(capsys, *base, *extra, "--json")
+        assert code == 0
+        results = json.loads(out)["results"]
+        assert results
+        for item in results:
+            assert set(item) == {"path", "lines", "score", "text"}
+            assert isinstance(item["path"], str) and "\\" not in item["path"]
+            assert re.fullmatch(r"\d+-\d+", item["lines"])
+            assert item["score"] is None or isinstance(item["score"], float)
+            assert isinstance(item["text"], str)
 
 
 def test_index_command_reports_counts(server, notes, tmp_path, capsys):

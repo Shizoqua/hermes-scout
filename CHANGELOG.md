@@ -6,13 +6,15 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-23
+
 ### Added
 
 - Result diversity: a `diversity` setting and `--diversity` flag on `search` (0 to 1, default 0,
   off). Above 0, `semantic` and `hybrid` results are re-ranked with maximal marginal relevance
   (MMR) over the best `4 × top_k` candidates, so near-duplicate chunks no longer crowd out
   different passages. Scores are unchanged: still each passage's similarity to the query.
-  `keyword` ranking ignores it (#37).
+  `keyword` ranking ignores it (#37, #38).
 
 ## [0.6.0] - 2026-11-29
 
@@ -256,7 +258,8 @@ the settings they were built with; run `clear` to remove their text from the ind
 - Tests for the engine, the HTTP client, the command line and the Hermes wiring (34 tests, over 90%
   coverage), run in CI on Python 3.11 to 3.14 with ruff lint and CodeQL analysis.
 
-[Unreleased]: https://github.com/Shizoqua/hermes-scout/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/Shizoqua/hermes-scout/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/Shizoqua/hermes-scout/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/Shizoqua/hermes-scout/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/Shizoqua/hermes-scout/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/Shizoqua/hermes-scout/compare/v0.3.0...v0.4.0
