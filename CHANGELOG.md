@@ -6,6 +6,13 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- In the command line, a result from a PDF, Word, Excel, PowerPoint or OpenDocument file showed
+  only its `[page N]`, `[slide N]` or `[sheet Name]` line under the file path, because that marker
+  is the passage's first line. The preview now keeps the marker and the line after it, so it says
+  both where the passage is and what it says.
+
 ### Added
 
 - Result diversity: a `diversity` setting and `--diversity` flag on `search` (0 to 1, default 0,

@@ -5,9 +5,10 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
+from test_documents import make_pptx
 from test_engine import toy_embed
 
-from hermes_scout import cli
+from hermes_scout import cli, documents
 
 
 @pytest.fixture
@@ -441,3 +442,35 @@ def test_login_details_never_appear_in_any_output_or_the_database(loopback, note
     for secret in (user, password):
         assert all(secret not in text for text in seen) and secret.encode() not in raw
     assert set(loopback["auth"]) == {None}
+
+
+# --- a document result's preview line says what the passage says, not only where it is ----------
+
+
+def test_document_preview_shows_the_text_after_its_location_marker(loopback, notes, tmp_path, capsys):
+    # Slide two spans several passages, so a passage starts right under its own [slide 2] marker.
+    make_pptx(notes / "deck.pptx", [["filler words " * 10], ["the restore drill is on slide two. " * 5]])
+    code, out, _ = _cli(
+        capsys,
+        loopback,
+        tmp_path / "i.db",
+        "search",
+        "restore drill",
+        str(notes),
+        "--ranking",
+        "keyword",
+        "--chunk-chars",
+        "120",
+    )
+    previews = [line.strip() for line in out.splitlines() if line.startswith("      ")]
+    assert code == 0 and previews
+    # Before the fix each of these was the bare marker, saying where the passage is but not what it says.
+    assert not [p for p in previews if documents.LOCATION.fullmatch(p)]
+    assert any("the restore drill is on slide two" in p for p in previews)
+
+
+def test_preview_keeps_the_first_line_of_a_passage_without_a_marker():
+    assert cli._preview("first line\nsecond line") == "first line"
+    assert cli._preview("\n\n  spaced  \nnext") == "spaced"
+    assert cli._preview("") == ""
+    assert cli._preview("[page 4]") == "[page 4]"  # a passage that is only its marker
