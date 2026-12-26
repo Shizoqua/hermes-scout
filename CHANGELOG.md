@@ -13,6 +13,13 @@ All notable changes to this project are documented here. The format follows
   is the passage's first line. The preview now keeps the marker and the line after it, so it says
   both where the passage is and what it says.
 
+- Indexing a folder that holds more files than `max_files` (default 2000) now says so. Before, the
+  walk stopped at the cap without a word and the files beyond it were dropped from the index as
+  though they had been deleted, so a folder that grew past the cap was searched only in part with
+  nothing to show it. `index`, `search` and `similar` print a note naming the limit. A new
+  `engine.collect_files` returns the files together with whether the cap stopped the walk;
+  `iter_files` is unchanged (#46).
+
 ### Added
 
 - Result diversity: a `diversity` setting and `--diversity` flag on `search` (0 to 1, default 0,

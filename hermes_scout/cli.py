@@ -276,16 +276,21 @@ def main(argv: list[str] | None = None) -> int:
                 )
             engine.set_stored_scope(conn, root, wanted)
         scope = patterns.PathFilter(engine.stored_scope(conn, root))
-        files = list(
-            engine.iter_files(
-                root,
-                max_files=max(1, args.max_files),
-                max_file_bytes=max(1, args.max_file_kb) * 1024,
-                respect_gitignore=not args.no_gitignore,
-                read_documents=not args.no_documents,
-                scope=scope,
-            )
+        cap = max(1, args.max_files)
+        files, capped = engine.collect_files(
+            root,
+            max_files=cap,
+            max_file_bytes=max(1, args.max_file_kb) * 1024,
+            respect_gitignore=not args.no_gitignore,
+            read_documents=not args.no_documents,
+            scope=scope,
         )
+        if capped:
+            print(
+                f"note: {root} holds more than --max-files ({cap}) files to index. Only the first {cap} "
+                "are searched, and any beyond that leave the index. Raise --max-files to cover them.",
+                file=sys.stderr,
+            )
         warm_keyword = (
             args.command == "search"
             and engine.effective_ranking(conn, args.ranking)[0] == "keyword"
