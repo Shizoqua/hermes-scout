@@ -22,7 +22,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from . import __version__, checks, embeddings, engine, patterns
+from . import __version__, checks, documents, embeddings, engine, patterns
 
 
 def default_index_path() -> Path:
@@ -187,6 +187,16 @@ def _open_index(path: Path) -> sqlite3.Connection:
     return conn
 
 
+def _preview(text: str) -> str:
+    """The one line shown under a result. A passage from a document starts with its ``[page N]``,
+    ``[slide N]`` or ``[sheet Name]`` marker, so the line that follows is kept with it: on its own the
+    marker says where the passage is but nothing about what it says."""
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if lines and documents.LOCATION.match(lines[0]):
+        return " ".join(lines[:2])
+    return lines[0] if lines else ""
+
+
 def _print_results(results: list[dict[str, Any]]) -> None:
     if not results:
         print("No matching passages.")
@@ -194,8 +204,7 @@ def _print_results(results: list[dict[str, Any]]) -> None:
     for result in results:
         score = "  -  " if result["score"] is None else f"{result['score']:.2f}"
         print(f"{score}  {result['path']}:{result['lines']}")
-        first = next((line.strip() for line in result["text"].splitlines() if line.strip()), "")
-        print(f"      {first[:100]}")
+        print(f"      {_preview(result['text'])[:100]}")
 
 
 def _similar(
