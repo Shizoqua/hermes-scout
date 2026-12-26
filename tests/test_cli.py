@@ -474,3 +474,26 @@ def test_preview_keeps_the_first_line_of_a_passage_without_a_marker():
     assert cli._preview("\n\n  spaced  \nnext") == "spaced"
     assert cli._preview("") == ""
     assert cli._preview("[page 4]") == "[page 4]"  # a passage that is only its marker
+
+
+# --- the max_files cap is reported instead of quietly shrinking the index (#46) ------------------
+
+
+def test_index_says_when_the_max_files_cap_was_reached(loopback, notes, tmp_path, capsys):
+    db = tmp_path / "i.db"
+    code, out, err = _cli(capsys, loopback, db, "index", str(notes), "--max-files", "1")
+    assert code == 0
+    assert "more than --max-files (1)" in err and "Raise --max-files" in err
+    assert "Indexed 1 new or changed files" in out
+
+
+def test_index_is_quiet_when_every_file_fits(loopback, notes, tmp_path, capsys):
+    db = tmp_path / "i.db"
+    code, _, err = _cli(capsys, loopback, db, "index", str(notes), "--max-files", "2")
+    assert code == 0 and "--max-files" not in err
+
+
+def test_search_warns_before_returning_results_from_a_capped_folder(loopback, notes, tmp_path, capsys):
+    db = tmp_path / "i.db"
+    code, _, err = _cli(capsys, loopback, db, "search", "pasta", str(notes), "--max-files", "1")
+    assert code == 0 and "more than --max-files (1)" in err
