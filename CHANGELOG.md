@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-28
+
 ### Fixed
 
 - Indexing a folder that holds more files than `max_files` (default 2000) now says so. Before, the
@@ -15,7 +17,7 @@ All notable changes to this project are documented here. The format follows
   adds the same note to `scout_search`, `scout_similar` and `/scout index`, so the agent can see
   that a folder was only partly searched. A new `engine.collect_files` returns the files together
   with whether the cap stopped the walk, and `engine.capped_note` gives both paths the same
-  wording; `iter_files` is unchanged (#46).
+  wording; `iter_files` is unchanged (#46, #47).
 
 ## [0.7.0] - 2026-12-28
 
@@ -276,7 +278,8 @@ the settings they were built with; run `clear` to remove their text from the ind
 - Tests for the engine, the HTTP client, the command line and the Hermes wiring (34 tests, over 90%
   coverage), run in CI on Python 3.11 to 3.14 with ruff lint and CodeQL analysis.
 
-[Unreleased]: https://github.com/Shizoqua/hermes-scout/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/Shizoqua/hermes-scout/compare/v0.7.1...HEAD
+[0.7.1]: https://github.com/Shizoqua/hermes-scout/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/Shizoqua/hermes-scout/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/Shizoqua/hermes-scout/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/Shizoqua/hermes-scout/compare/v0.4.0...v0.5.0

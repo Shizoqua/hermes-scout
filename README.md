@@ -445,7 +445,7 @@ In Hermes, edit them in the Desktop app (**Settings → Plugins → hermes-scout
 | `answered HTTP 401` | A hosted endpoint needs `api_key`. |
 | A document never shows up in results | A scanned PDF (pictures of pages) or an encrypted file has no text to read, older `.doc`, `.xls` and `.ppt` files are not read, and anything over 20 MB is skipped. Check that `read_documents` is on. |
 | No results for files you expected | Check the file's extension, size (`max_file_kb`), that it is not hidden or in a skipped folder, and that no `.gitignore` ignores it. |
-| Search returns fewer files than expected | Check whether the folder contains more than `max_files` (2,000 by default) or whether the file exceeds `max_file_kb` (1,000 KB by default). Narrow the folder or adjust those limits. |
+| Search returns fewer files than expected | Check whether the folder contains more than `max_files` (2,000 by default; the result then carries a note saying so) or whether the file exceeds `max_file_kb` (1,000 KB by default). Narrow the folder or adjust those limits. |
 | The first search is slow | Expected for a large folder: every file is embedded once. Later searches only embed changes. |
 
 If the server check fails, first confirm your embedding service is running. For the default
