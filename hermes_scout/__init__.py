@@ -155,16 +155,15 @@ def _prepare(ctx: Any, args: dict[str, Any], *, keyword_only: bool = False) -> P
             conn.close()
             return {"error": scope_or_error}
         scope = patterns.PathFilter(scope_or_error)
-        files = list(
-            engine.iter_files(
-                root,
-                max_files=_setting(ctx, "max_files"),
-                max_file_bytes=_setting(ctx, "max_file_kb") * 1024,
-                is_blocked=_read_blocked,
-                respect_gitignore=_setting(ctx, "respect_gitignore"),
-                read_documents=_setting(ctx, "read_documents"),
-                scope=scope,
-            )
+        cap = _setting(ctx, "max_files")
+        files, capped = engine.collect_files(
+            root,
+            max_files=cap,
+            max_file_bytes=_setting(ctx, "max_file_kb") * 1024,
+            is_blocked=_read_blocked,
+            respect_gitignore=_setting(ctx, "respect_gitignore"),
+            read_documents=_setting(ctx, "read_documents"),
+            scope=scope,
         )
     except BaseException:
         conn.close()
@@ -186,6 +185,8 @@ def _prepare(ctx: Any, args: dict[str, Any], *, keyword_only: bool = False) -> P
         stats["scope"] = scope.globs
     if narrowed:
         stats["result_scope"] = narrowed.globs
+    if capped:
+        stats["capped_at"] = cap
     return root, endpoint, patterns.all_of(scope, narrowed, glob), conn, stats
 
 
@@ -334,12 +335,15 @@ def _similar(ctx: Any, args: dict[str, Any]) -> dict[str, Any]:
 
 
 def _report_filters(out: dict[str, Any], args: dict[str, Any], stats: dict[str, Any], endpoint: _Endpoint) -> None:
-    """Say which result glob and which indexing scope the answer used, and warn about ignored login details."""
+    """Say which result glob and which indexing scope the answer used, whether the folder was only
+    partly indexed, and warn about ignored login details."""
     if glob := patterns.PathFilter(args.get("glob")):
         out["glob"] = glob.globs
     for key in ("scope", "result_scope"):
         if key in stats:
             out[key] = stats.pop(key)
+    if note := engine.capped_note(stats.pop("capped_at", 0), "the max_files setting"):
+        out["note"] = " ".join(n for n in (note, out.get("note")) if n)
     if endpoint.login_ignored:
         out["note"] = " ".join(n for n in (out.get("note"), embeddings.LOGIN_IGNORED.capitalize() + ".") if n)
 
@@ -401,6 +405,8 @@ def _command(ctx: Any, raw_args: str) -> str:
                 f"{root}: indexed {stats['indexed_files']} new or changed files, reused {stats['reused_files']}, "
                 f"removed {stats['removed_files']}; {stats['chunks']} chunks in the index."
             )
+            if note := engine.capped_note(stats.get("capped_at", 0), "the max_files setting"):
+                line += f" {note}"
             if stats.get("rebuild_reason"):
                 line += f" Rebuilt: {stats['rebuild_reason']}."
             if stats.get("legacy_removed_files"):

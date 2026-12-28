@@ -120,6 +120,28 @@ def test_iter_files_stops_at_max_files(tmp_path):
     assert len(list(engine.iter_files(tmp_path, max_files=3))) == 3
 
 
+def test_collect_files_says_when_the_cap_stopped_the_walk(tmp_path):
+    for i in range(5):
+        write(tmp_path / f"f{i}.txt", "content")
+    files, capped = engine.collect_files(tmp_path, max_files=3)
+    assert [f.name for f in files] == ["f0.txt", "f1.txt", "f2.txt"] and capped
+    files, capped = engine.collect_files(tmp_path, max_files=5)  # exactly the cap is not "more"
+    assert len(files) == 5 and not capped
+    files, capped = engine.collect_files(tmp_path, max_files=9)
+    assert len(files) == 5 and not capped
+
+
+def test_collect_files_never_returns_the_file_it_peeked_at(tmp_path):
+    for i in range(5):
+        write(tmp_path / f"f{i}.txt", "content")
+    conn = sqlite3.connect(":memory:")
+    engine.ensure_schema(conn)
+    files, _ = engine.collect_files(tmp_path, max_files=3)
+    engine.update_index(conn, tmp_path, "toy", toy_embed, files)
+    assert sorted(r[0] for r in conn.execute("SELECT path FROM files")) == ["f0.txt", "f1.txt", "f2.txt"]
+    conn.close()
+
+
 # ── indexing and search ─────────────────────────────────────────────────────
 
 

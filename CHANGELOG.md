@@ -6,6 +6,17 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Indexing a folder that holds more files than `max_files` (default 2000) now says so. Before, the
+  walk stopped at the cap without a word, and `update_index` then removed the files beyond it as
+  though they had been deleted, so a folder that grew past the cap was searched only in part with
+  nothing to show it. The command line prints a note on `index`, `search` and `similar`; the plugin
+  adds the same note to `scout_search`, `scout_similar` and `/scout index`, so the agent can see
+  that a folder was only partly searched. A new `engine.collect_files` returns the files together
+  with whether the cap stopped the walk, and `engine.capped_note` gives both paths the same
+  wording; `iter_files` is unchanged (#46).
+
 ## [0.7.0] - 2026-12-28
 
 ### Added

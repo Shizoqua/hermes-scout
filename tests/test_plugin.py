@@ -550,3 +550,34 @@ def _scout_with(plugin, settings, raw_args):
     ctx = FakeCtx(settings)
     plugin.register(ctx)
     return ctx.commands["scout"](raw_args)
+
+
+# --- the plugin says when max_files left a folder only partly indexed (#46) ---------------------
+
+
+def test_search_notes_when_max_files_left_the_folder_partly_indexed(plugin):
+    _notes(plugin)
+    out = _call(plugin, {"query": "pasta", "path": "notes"}, settings={"max_files": 1})
+    assert "the max_files setting allows (1)" in out["note"]
+    assert "capped_at" not in out["index"]  # the note carries it; the JSON shape is unchanged
+
+
+def test_search_says_nothing_when_every_file_fits(plugin):
+    _notes(plugin)
+    out = _call(plugin, {"query": "pasta", "path": "notes"}, settings={"max_files": 50})
+    assert "max_files" not in (out.get("note") or "")
+
+
+def test_similar_notes_the_cap_too(plugin):
+    _notes(plugin)
+    args = {"text": "salted pasta water", "path": "notes"}
+    out = _call(plugin, args, settings={"max_files": 1}, tool="scout_similar")
+    assert "the max_files setting allows (1)" in (out.get("note") or "")
+
+
+def test_scout_index_reports_the_cap(plugin):
+    _notes(plugin)
+    ctx = FakeCtx({"max_files": 1})
+    plugin.register(ctx)
+    line = ctx.commands["scout"]("index notes")
+    assert "the max_files setting allows (1)" in line

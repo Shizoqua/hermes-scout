@@ -398,6 +398,16 @@ def stats_without_refresh(conn: sqlite3.Connection, root: Path, index_id: str, f
     return {"refreshed": 0, "changed_files": changes_since_index(conn, root, index_id, files), "chunks": chunks[0]}
 
 
+def capped_note(cap: int, limit: str) -> str | None:
+    """A note for a walk that ``limit`` stopped at ``cap`` files; ``None`` when it ran to the end."""
+    if not cap:
+        return None
+    return (
+        f"This folder holds more files than {limit} allows ({cap}), so only the first {cap} are "
+        f"indexed; the rest are not searched and leave the index. Raise {limit} to cover them."
+    )
+
+
 def stale_note(changed: int) -> str | None:
     """A note for a search that used the stored index although ``changed`` files differ from it."""
     if not changed:
@@ -572,6 +582,39 @@ def iter_files(
             count += 1
             if count >= max_files:
                 return
+
+
+def collect_files(
+    root: Path,
+    *,
+    extensions: frozenset[str] = DEFAULT_EXTENSIONS,
+    max_file_bytes: int = 1_000_000,
+    max_files: int = 2000,
+    is_blocked: BlockCheck | None = None,
+    respect_gitignore: bool = True,
+    read_documents: bool = True,
+    scope: patterns.PathFilter | None = None,
+) -> tuple[list[Path], bool]:
+    """The files to index under ``root``, and whether ``max_files`` stopped the walk before the end.
+
+    ``iter_files`` stops at the cap without saying so, and ``update_index`` removes every indexed
+    file it is not given, so a folder that grows past the cap loses its last files from the index
+    with nothing to show for it. This asks for one file more than the cap: the extra file is never
+    returned, it only tells the caller there was more to find.
+    """
+    found = list(
+        iter_files(
+            root,
+            extensions=extensions,
+            max_file_bytes=max_file_bytes,
+            max_files=max_files + 1,
+            is_blocked=is_blocked,
+            respect_gitignore=respect_gitignore,
+            read_documents=read_documents,
+            scope=scope,
+        )
+    )
+    return found[:max_files], len(found) > max_files
 
 
 def _pack(vector: list[float]) -> tuple[bytes, float]:
